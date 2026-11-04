@@ -355,3 +355,218 @@ Deployment specifics (to be encoded in vps PR, ticket A7):
   `/etc/autq` (0700, env + `secrets/` 0600).
 - Backups: nightly `sqlite3 .backup` snapshot + key-file copy, restic client-side-encrypted
   to R2; **restore drill executed once** before MVP is done (DokumenQ §5.6 rule).
+
+---
+
+## 6. Per-app migration strategy — build NOW vs change at cutover
+
+The timing decision is made: **later + prepare**. Everything in "NOW" is behavior-preserving,
+shippable independently, and valuable even if cutover never happens. Nothing in "NOW" edits
+a frozen file.
+
+### 6.1 The RumaQ frozen-file analysis (read this first)
+
+`backend/src/auth.ts` is byte-frozen (ahaqqu/RumaQ AGENTS.md). It contains: JWT
+sign/verify (HS256), password hash/verify, `randomState`, `ACTIVE_HOUSEHOLD_SQL`, and
+`propsAuthMiddleware` — which is imported by `index.ts`, `gateway.ts`, and the four domain
+apps. The migration seam **must not require touching it, ever** — and the target design is
+built so it doesn't:
+
+- **The verifier survives cutover untouched.** `propsAuthMiddleware` verifies the
+  `rumaq_session` cookie (HS256, `WORKER_JWT_SECRET`). At cutover, RumaQ keeps issuing that
+  same cookie — the AutQ authorization-code callback replaces the *Google* code exchange
+  inside `apps/auth.ts` (a different, unfrozen file), then signs the same session JWT with
+  the same secret. Verification, households, `props` fast-path: byte-identical behavior.
+- **The `props` fast-path is the injection seam that already exists.** `AuthProps` in
+  `types.ts` (`userId` + `householdId`) lets a caller bypass cookie verification. A future
+  edge/proxy integration could mint props from an AutQ token without touching `auth.ts` —
+  documented as the port, not built now (YAGNI until cutover proves it needed).
+- **The m2m seam is outside the freeze.** The ingest bearer check lives in
+  `apps/api.ts` (~L234) — unfrozen — so `/api/internal/*` can grow JWKS verification when
+  the pipeline cutover happens.
+
+### 6.2 Migration strategy table
+
+| App | Build NOW (prep seam) | Change at cutover | Never changes |
+|---|---|---|---|
+| **RumaQ** | ① Additive migration: nullable `users.autq_sub` (the `google_id` column is the existing external-subject pattern; `autq_sub` is stamped on first AutQ login, no backfill). ② JWKS fetcher + RS256 verify lib in `backend/src` (e.g. `ports/`), unit-tested against vectors, unused behind a flag. ③ Extract the ingest bearer check into a config-driven `verifyIngestAuth` (static secret today; `AutqM2mVerifier` implementation added later). ④ One-page decision note: login front-door swaps, session verification does not | Login routes (`apps/auth.ts` + gateway wiring) call AutQ authorize/callback instead of Google directly; callback upserts by verified email → stamps `autq_sub`; session JWT issuance unchanged. `/api/internal/*` accepts AutQ m2m tokens (static bearer kept during overlap window, then retired like `HAQITA_INGEST_SECRET`) | `backend/src/auth.ts` (byte-frozen); `rumaq_session` cookie semantics; all household logic; `WORKER_JWT_SECRET` (still the session key — only *issuance* provenance changes) |
+| **RumaQ-pipeline** | ① Publish-auth trait: token provider abstraction (static-bearer impl today) in the publish module | Token provider swaps to AutQ `client_credentials` (fetch, cache ≤ 15 min, attach); env gains `AUTQ_TOKEN_ENDPOINT` + client creds in `/etc/rumaq/scraper.env` | Publish contract (`@rumaq/contract`), schedule, store plugins |
+| **KajianQ** | Nothing (anonymous-first + one admin credential — there is no duplication to remove yet) | Optional P3: admin login becomes an AutQ relying party; anonymous chat untouched | Chat sessions; Postgres posture |
+| **BayiQ** | **Sequencing decision: do not build local OAuth.** BayiQ is the greenfield consumer; its auth MVP is scheduled *after* AutQ A1–A5 (§7) | BayiQ ships as AutQ relying party #1 (PKCE SPA, `skipConsent`) | — |
+| **DokumenQ** | Nothing (design already fixed; app-tokens are the correct m2m plane for it) | Nothing in v1. Future option: accept AutQ service tokens as an additional app-token path (§4.6) | "Apps authorize, service serves" split; signed URLs; subjects-opaque rule |
+| **TepuQ / homepage / gunbatte / haqita** | Nothing (no user auth; no inter-service secrets) | Nothing | — |
+| **vps** | ① `autq/` project directory skeleton (manifest + unit + nginx + sudoers + env example) can be merged ahead of code (service refuses to start without keys — document as intentional). ② DNS row + RESOURCES/DEPLOY entries. ③ Restic/R2 backup stanza | The day AutQ goes live: enable unit, issue clients | Applier/deploy contracts |
+| **AutQ** | All of §7 stage 1–2 (this is the "now" work) | n/a — AutQ *is* the cutover | — |
+
+### 6.3 What "NOW" explicitly does not do
+
+- No app redirects users anywhere new; no user-visible change.
+- No secret is retired (`GOOGLE_CLIENT_*`, `HAQITA_INGEST_SECRET`, admin credentials all
+  keep working until their specific cutover step + soak window).
+- No token format in production changes; the JWKS/RS256 modules land dark, behind flags,
+  with tests.
+- AutQ is not added to any production dependency graph until the staging smoke gate (A8)
+  is green.
+
+---
+
+## 7. "Later + prepare" execution plan
+
+### 7.1 Prep tickets (candidate titles, one line each)
+
+**AutQ repo** (re-issues the T1–T7 *intent*; the old stack tickets are superseded by the PR
+referencing this doc):
+
+| # | Candidate title |
+|---|---|
+| A1 | `Scaffold AutQ Rust service: axum + sqlx/SQLite skeleton, health endpoint, env-file config, systemd-ready build` |
+| A2 | `Google upstream sign-in via openidconnect + bilingual (en/id) login UI + AutQ session cookie (tower-sessions)` |
+| A3 | `Minimal OIDC core: /authorize + /token (authorization_code + PKCE) + /userinfo + discovery + JWKS` |
+| A4 | `Client registry: first-party relying-party + service-client registration, sealed admin path, secret hashing` |
+| A5 | `Key management: RS256 keygen runbook, kid rotation with overlap, JWKS versioning + audit log` |
+| A6 | `m2m: client_credentials grant, audience-scoped short-TTL tokens, client revocation (offline_access/refresh stays out of scope)` |
+| A7 | `vps/autq: manifest, hardened systemd unit, nginx cert-only site, sudoers, deploy.conf, env example, restic→R2 backup + restore drill` |
+| A8 | `Staging instance + full login-flow smoke test gating production promotion` |
+| A9 | `Security hardening: governor rate limits, CSP/secure headers, tracing JSON, fail-closed audit coverage` |
+| A10 | `Account deletion cascade: AutQ purge op + documented per-app deletion contract (runbook v1)` |
+
+**RumaQ repo:**
+
+| # | Candidate title |
+|---|---|
+| R1 | `Add nullable users.autq_sub column (additive migration; stamped on first AutQ login, no backfill)` |
+| R2 | `Define the identity port: document IdentityVerifier seam at the gateway/props boundary; auth.ts stays byte-frozen` |
+| R3 | `Extract internal-ingest auth into config-driven verifyIngestAuth (static bearer today; JWKS+aud verifier pluggable later)` |
+| R4 | `Ship JWKS fetcher + RS256 verifier module with unit tests (dark behind a flag)` |
+| R5 | `Decision note: AutQ cutover swaps the login front-door only; rumaq_session issuance and verification unchanged` |
+
+**RumaQ-pipeline repo:**
+
+| # | Candidate title |
+|---|---|
+| P1 | `Publish auth: token-provider abstraction (static-secret impl now; AutQ client-credentials impl at cutover)` |
+
+**BayiQ / KajianQ / vps:**
+
+| # | Candidate title |
+|---|---|
+| B1 | `Sequence BayiQ auth MVP behind AutQ relying-party integration; build zero local OAuth` |
+| K1 | `Optional P3: KajianQ admin login via AutQ (anonymous chat unaffected)` |
+| V1 | `vps: autq/ project skeleton + DNS row + RESOURCES/DEPLOY/doctor entries + backup stanza` |
+
+### 7.2 Cutover runbook outline (per consuming app)
+
+The general shape, applied per app in dependency order (BayiQ → pipeline m2m → RumaQ →
+KajianQ-admin):
+
+1. **Pre (days)**: AutQ staging green (A8 smoke); production keys generated via runbook;
+   client registered for the app; app's prep seams (R1–R4 / P1) already merged and dark.
+2. **Shadow**: app build with cutover flag *off* deploys; the new login path is exercised
+   in staging and by the owner against production AutQ (owner account only).
+3. **Flip**: flag on (or unit enable for VPS apps); first logins create/stamp `autq_sub`
+   projections; soak window (≥ 1 week for RumaQ — real households, real sessions).
+4. **Overlap verification**: old login path still functional (rollback ready); m2m overlap
+   window: both static bearer and AutQ token accepted.
+5. **Retire**: old path off; secrets removed (`GOOGLE_CLIENT_*` deletion is manual per
+   RumaQ docs; `HAQITA_INGEST_SECRET` promotion follows the existing `_NEXT` mechanics);
+   runbook notes archived.
+
+**Rollback story** (every step reversible):
+
+- RumaQ/VPS apps: feature flag off (or `vps-deploy <app> --rollback` for the binary) —
+  the old login path and secrets remain deployed through the whole soak, so rollback is a
+  flip, not a rebuild.
+- AutQ itself: `vps-deploy autq --rollback` restores the previous tree; keys/state live
+  outside the swapped tree (`/var/lib/autq`, `/etc/autq`), so a bad binary never loses
+  identity state.
+- AutQ outage (post-cutover): documented degradation — no new logins/SSO; existing local
+  sessions keep working; no data loss. Recovery = restart/rollback; restoration from
+  restic per the drilled restore runbook.
+- Key compromise: JWKS `kid` rotation runbook (§4.4); client-secret compromise: revoke
+  client row + reissue — tokens die within TTL.
+
+### 7.3 Suggested sequencing for the "prepare" half (when the owner says go)
+
+1. vps skeleton (V1) + A1–A3 — AutQ boots and signs in the owner (staging).
+2. A4–A6 + R1–R5 + P1 in parallel (AutQ core vs app seams are independent).
+3. A7–A9 — staging isolation + hardening; A8 smoke gate becomes the promotion rule.
+4. A10 + docs; then this repo's issues #1/#2–#8 are formally closed/superseded by the
+   implementation tickets they map to (Appendix B).
+
+---
+
+## 8. Go/no-go criteria for accelerating to "now"
+
+The default plan stays "later + prepare". Acceleration to "now" is justified when the cost
+of waiting exceeds the cost of doing it alongside other work. **Accelerate if ≥ 2 of:**
+
+| # | Signal | Why it flips the timing |
+|---|---|---|
+| G1 | **BayiQ needs auth within ~2 months** | The one consumer that would otherwise build a *new* duplicated Google integration; building it once against AutQ is strictly cheaper |
+| G2 | **A second m2m consumer appears** (e.g. DokumenQ MVP nears and another app→service secret would be created) | Each new shared bearer secret increases the rotation surface the m2m design exists to delete |
+| G3 | **Secret-rotation pain recurs** (an incident or near-miss involving `HAQITA_INGEST_SECRET`, `WORKER_JWT_SECRET`, or admin credentials) | The revocation/TTL/audit properties in §4.7 are the fix; every repeat incident is a paid-for lesson |
+| G4 | **RumaQ plugin-architecture work (PR #401) has landed** and RumaQ has change-capacity | The RumaQ seams (R1–R5) are small, but they touch a codebase under active refactor; sequencing matters |
+| G5 | **AutQ A1–A5 pass the staging smoke test** and the restore drill is executed | The hard readiness gate — no acceleration past it regardless of other signals |
+
+**Stay "later + prepare" if:** RumaQ is mid-migration on #401 phases; no new auth consumer
+is scheduled within the quarter; the VPS shows disk/memory pressure (RESOURCES notes disk
+is scarce — AutQ adds a small SQLite + binary, but a greenfield identity store should not
+be squeezed); or the owner's attention is on DokumenQ MVP. The prep tickets (R1–R5, P1, V1)
+are deliberately safe to merge under either answer.
+
+**Hard gates that apply even under acceleration** (promotion blockers, not scheduling
+inputs): A8 smoke green; restore drill executed once; rollback verified once; no secret
+values in any repo.
+
+---
+
+## 9. Open questions for the owner
+
+Each is harness-askable (AskUserQuestion-style, options + default). Defaults make every
+choice reversible later.
+
+| # | Question | Options | Default (if unanswered) |
+|---|---|---|---|
+| 9.1 | **Signing algorithm** | (a) RS256 — maximum relying-party compatibility; (b) ES256 — shorter tokens, modern | **RS256** |
+| 9.2 | **AutQ database** | (a) SQLite WAL (self-contained, DokumenQ-consistent, no shared cluster); (b) second database in the existing Postgres 17 cluster (already running, but that cluster is kajianq-owned per RESOURCES) | **SQLite WAL** |
+| 9.3 | **SSO cookie scope** | (a) host-only `autq.ahaqqu.com` + redirect-based SSO (§4.5); (b) `Domain=.ahaqqu.com` shared cookie (simpler deep-linking, bigger blast radius, weaker logout semantics) | **(a) host-only** |
+| 9.4 | **`autq.ahaqqu.com` Cloudflare proxy** | (a) DNS-only grey cloud (KajianQ-consistent; in-app rate limiting sees real IPs); (b) orange-cloud proxy (DDoS shielding, hides origin IP, adds proxy hop to logins) | **(a) DNS-only** |
+| 9.5 | **m2m token shape** | (a) `client_credentials`, short-TTL (≤ 15 min) aud-scoped JWTs, JWKS-verified; (b) long-lived per-service bearer tokens managed like today's secrets | **(a)** |
+| 9.6 | **RumaQ `is_admin` at cutover** | (a) stays RumaQ-local (per-request D1 read, existing SQL runbook survives); (b) moves to an AutQ app-scoped entitlement claim | **(a) stays local** |
+| 9.7 | **RumaQ email/password test mode** | (a) stays RumaQ-local (`EMAIL_AUTH_ENABLED`), never migrates; (b) AutQ grows an email provider later (argon2 + verification flows — real scope) | **(a) stays local** |
+| 9.8 | **First cutover consumer** | (a) BayiQ (greenfield, no migration risk); (b) RumaQ (the app with real users, biggest payoff, frozen-file care needed) | **(a) BayiQ** |
+| 9.9 | **Google OAuth client topology** | (a) one AutQ-owned Google client for all apps (single secret, single redirect-URI list, matches "the credential lives in exactly one place"); (b) per-app Google clients via AutQ (isolation at the cost of N secrets) | **(a) one client** |
+
+---
+
+## Appendix A — Evidence references
+
+- AutQ issue #1 (spec: IdP, Better Auth + OIDC Provider, *-Q SSO) and T1–T7 (#2–#8); repo
+  at 2 commits (LICENSE, README) — no code to migrate, stack replacement is free.
+- RumaQ: `docs/ARCHITECTURE.md` §5 (auth), §8 (pipeline ingest); `backend/src/auth.ts`
+  (frozen); `backend/src/types.ts` (env surface); `backend/src/apps/api.ts` ingest check;
+  `backend/migrations/0001_schema.sql` (`users.google_id`); PR #401 (core + ports +
+  adapters; ports rationale §4.2; graded isolation §4.4).
+- DokumenQ `docs/DESIGN.md`: §2.2 trust model; §2.3 app credentials; §4 migration runbook
+  shape; §5 invariants (1–9); §7 deployment; §9 owner decisions (Rust, per-node secret,
+  domain, backups, GC, AGENTS.md).
+- vps: `README.md` (applier, PR-as-deploy), `docs/RESOURCES.md` (box, apps, DNS, env
+  files), `docs/ACCESS.md` (identities, grants, boundary), `docs/DEPLOY.md` (artifact
+  contract), `docs/APPLIER.md` (manifest grammar), `rumaq/README.md` (scraper env shape).
+- App repos: BayiQ, KajianQ (admin-auth), TepuQ, gunbatte, homepage, haqita, MemoriQ.
+
+## Appendix B — Relationship to existing AutQ issues
+
+| Issue | Disposition by this doc |
+|---|---|
+| #1 (spec) | **Amended**: identity/SSO/OIDC intent kept (§3 table); stack paragraphs (Hono/Workers/D1/Better Auth/wrangler) superseded by §4.2/§5. Close when implementation tickets exist. |
+| #2 T1 scaffold | Superseded by A1 (Rust scaffold) |
+| #3 T2 Google + login UI | Superseded by A2 |
+| #4 T3 JWT + JWKS | Superseded by A3 + A5 |
+| #5 T4 OIDC provider + clients | Superseded by A3 + A4 |
+| #6 T5 staging | Superseded by A8 (staging = second systemd instance + separate Google client, not wrangler envs) |
+| #7 T6 hardening | Superseded by A9 |
+| #8 T7 smoke gate | Superseded by A8 (same gate, runbook not workflow) |
+
+New tickets A1–A10, R1–R5, P1, B1, K1, V1 are candidates to file when the owner approves
+this design (§7.1).
