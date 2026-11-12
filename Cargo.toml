@@ -29,7 +29,7 @@ tower-sessions = "0.15"
 tower-sessions-sqlx-store = { version = "0.16", features = ["sqlite"] }
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
 jsonwebtoken = { version = "11", features = ["rust_crypto"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 [dev-dependencies]
 # `tower::ServiceExt::oneshot` drives the router in-process (the test seam the

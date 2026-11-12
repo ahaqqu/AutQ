@@ -1,0 +1,12 @@
+{
+  "name": "autq-smoke",
+  "private": true,
+  "type": "module",
+  "description": "Playwright-based full login-flow smoke test against staging (A8)",
+  "scripts": {
+    "smoke": "node smoke.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1"
+  }
+}
