@@ -1,0 +1,37 @@
+[package]
+name = "autq"
+version = "0.1.0"
+edition = "2021"
+description = "AutQ — the central identity provider (OIDC) for the ahaqqu.com fleet"
+license = "MIT"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "timeout"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "time", "migrate"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+sha2 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+getrandom = "0.3"
+
+[dev-dependencies]
+# `tower::ServiceExt::oneshot` drives the router in-process (the test seam the
+# architecture doc names: "tower::ServiceExt::oneshot gives in-process route tests").
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
