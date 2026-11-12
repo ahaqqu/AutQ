@@ -86,6 +86,7 @@ pub async fn test_state_keyring(
         session_cookie_secure: false,
         keyring: autq::oidc::keys::Keyring::from_pems(pems).unwrap(),
         admin_token: admin_token.map(str::to_owned),
+        m2m_token_ttl_secs: 900,
     };
     AppState::new(pool, config)
 }

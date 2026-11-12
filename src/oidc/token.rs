@@ -48,6 +48,52 @@ pub struct MintParams<'a> {
     pub auth_time: u64,
 }
 
+/// m2m access-token claims (§4.4): audience-scoped, service identity,
+/// explicit scopes. Verified locally by the resource server against the
+/// same JWKS (§4.7 step 3) — AutQ is never in the per-request path.
+#[derive(Debug, serde::Serialize)]
+pub struct AccessTokenClaims {
+    pub iss: String,
+    /// The service identity (`sub=<service_id>`).
+    pub sub: String,
+    pub client_id: String,
+    /// Target service(s); enforced by the resource server.
+    pub aud: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    pub iat: u64,
+    pub exp: u64,
+    pub jti: String,
+}
+
+pub const M2M_TOKEN_TTL_CAP_SECS: u64 = 900;
+
+/// Build + sign a client_credentials access token. Returns (token, exp).
+pub fn mint_access_token(
+    key: &SigningKey,
+    issuer: &str,
+    client_id: &str,
+    audiences: &[String],
+    scope: &str,
+    ttl_secs: u64,
+) -> AppResult<(String, u64)> {
+    let iat = now_unix();
+    let ttl = ttl_secs.min(M2M_TOKEN_TTL_CAP_SECS);
+    let exp = iat + ttl;
+    let claims = AccessTokenClaims {
+        iss: issuer.to_owned(),
+        sub: client_id.to_owned(),
+        client_id: client_id.to_owned(),
+        aud: audiences.to_vec(),
+        scope: scope.to_owned(),
+        iat,
+        exp,
+        jti: crate::util::b64url_encode(&crate::util::random_bytes(16)),
+    };
+    let token = key.sign(&claims)?;
+    Ok((token, ttl))
+}
+
 /// Build claims and sign them with the current key. Returns the token and
 /// its TTL in seconds (the value served as `expires_in`).
 pub fn mint_id_token(key: &SigningKey, p: MintParams<'_>) -> AppResult<(String, u64)> {

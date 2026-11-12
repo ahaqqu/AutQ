@@ -1,143 +1,163 @@
-//! `POST /token` (§4.3): authorization_code grant only.
-//!
-//! - Codes are consumed **transactionally** with an affected-row-count check
-//!   — the single-use marker is only safe flipped inside the issuance
-//!   transaction (§4.9 item 13, T1: replay rejected).
-//! - PKCE S256 verified against the stored challenge (`plain` can never get
-//!   this far — it is rejected at /authorize).
-//! - Interactive clients receive the **ID token only** (D5): no access
-//!   token, no refresh token; the RP mints its own local session from it.
-//! - Audit on every outcome (§4.9 item 5).
+//! `POST /token` dispatcher (§4.3/§4.7): `authorization_code` (the RP login
+//! grant, `token_authcode`) and `client_credentials` (the m2m grant, A6).
+//! Audit on every outcome (§4.9 item 5).
 
 use std::collections::HashMap;
-
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-use crate::audit::{record, AuditEvent, ACTOR_SYSTEM, RESULT_DENIED, RESULT_ERROR, RESULT_OK};
-use crate::oidc::pkce;
+use crate::audit::{record, AuditEvent, ACTOR_SYSTEM, RESULT_DENIED, RESULT_OK};
+use crate::oidc::client_auth;
 use crate::oidc::token;
+use crate::routes::token_authcode;
 use crate::state::AppState;
 use crate::store;
 
-pub async fn token(State(state): State<Arc<AppState>>, body: String) -> Response {
-    let form: HashMap<String, String> = parse_form(&body);
+pub async fn token(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let form = parse_form(&body);
+    match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") => token_authcode::grant(state, &headers, form).await,
+        Some("client_credentials") => client_credentials_grant(state, &headers, form).await,
+        _ => token_error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_grant_type",
+            "grant_type must be authorization_code or client_credentials",
+        ),
+    }
+}
+
+/// m2m: `client_credentials` (§4.7). `private_key_jwt` preferred, Basic
+/// fallback; audience-scoped ≤ 15 min access tokens, audited. No refresh
+/// tokens (§4.11 non-goals) — the caller caches until near-expiry.
+async fn client_credentials_grant(
+    state: Arc<AppState>,
+    headers: &HeaderMap,
+    form: HashMap<String, String>,
+) -> Response {
     let deny =
         |code: &str, description: &str| token_error(StatusCode::BAD_REQUEST, code, description);
 
-    if form.get("grant_type").map(String::as_str) != Some("authorization_code") {
-        return deny(
-            "unsupported_grant_type",
-            "grant_type must be authorization_code",
-        );
-    }
-    // Interactive clients are public: client_id in the form, no secret.
-    if form.contains_key("client_secret") {
-        return deny(
-            "invalid_request",
-            "public clients must not send a client secret",
-        );
-    }
-    let Some(raw_code) = form.get("code").cloned() else {
-        return deny("invalid_request", "code is required");
-    };
-    let Some(client_id) = form.get("client_id").cloned() else {
-        return deny("invalid_request", "client_id is required");
-    };
-    let Some(code_verifier) = form.get("code_verifier").cloned() else {
-        return deny("invalid_request", "code_verifier is required (PKCE)");
+    let credential = match client_auth::extract(
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok()),
+        &form,
+    ) {
+        Ok(Some(credential)) => credential,
+        Ok(None) => return deny("invalid_client", "client authentication required"),
+        Err(err) => return deny("invalid_request", &err.to_string()),
     };
 
-    let Some(client) = store::clients::find(&state.pool, &client_id)
+    // Lookup hint: explicit client_id or the (unverified) assertion iss —
+    // the hint only selects the row; the credential verify is what decides.
+    let hint = form
+        .get("client_id")
+        .cloned()
+        .or_else(|| credential.client_id_hint());
+    let Some(hint) = hint else {
+        return deny("invalid_client", "client identification missing");
+    };
+    let Some(client) = store::clients::find(&state.pool, &hint)
         .await
         .ok()
         .flatten()
     else {
-        return deny("invalid_client", "unknown client_id");
+        return deny_m2m_client(&state, Some(&hint), "unknown_client").await;
     };
-    if client.revoked || client.is_service() {
-        // Revoked rows are dead to every grant (§4.7 item 4); service
-        // clients authenticate via client_credentials (A6), not this grant.
-        return deny("invalid_client", "client not permitted for this grant");
+    if client.revoked || !client.is_service() {
+        return deny_m2m_client(&state, Some(&hint), "not_a_service_client").await;
+    }
+    if let Err(_err) = client_auth::authenticate(
+        &client,
+        form.get("client_id").map(String::as_str),
+        Some(credential),
+        &state.config.public_url,
+    ) {
+        return deny_m2m_client(&state, Some(client.client_id.as_str()), "auth_failed").await;
     }
 
-    let code_hash = store::codes::code_hash_of(&raw_code);
-    let Some(code) = store::codes::find(&state.pool, &code_hash)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return deny("invalid_grant", "unknown code");
+    // Audience scoping (§4.4): requested ∩ registered; with no request and
+    // exactly one registered audience, that one is used — otherwise the
+    // caller must be explicit. Unregistered targets are invalid_target.
+    let requested = form.get("audience").cloned().unwrap_or_default();
+    let auds = resolve_audiences(&client, &requested);
+    let Some(auds) = auds else {
+        record(
+            &state,
+            AuditEvent {
+                actor: ACTOR_SYSTEM,
+                action: "token.m2m",
+                client_id: Some(client.client_id.as_str()),
+                subject: None,
+                ip: None,
+                result: RESULT_DENIED,
+                detail: Some(serde_json::json!({ "reason": "invalid_target" })),
+            },
+        )
+        .await;
+        return deny(
+            "invalid_target",
+            "audience is not registered for this client",
+        );
     };
 
-    // Every mismatch is the same opaque error (fail closed, no oracle).
-    let now = token::now_unix() as i64;
-    if code.consumed != 0 {
-        record_replay(&state, &client_id).await;
-        return deny("invalid_grant", "code already used");
-    }
-    if code.expires_at < now {
-        return deny("invalid_grant", "code expired");
-    }
-    if code.client_id != client.client_id {
-        return deny("invalid_grant", "code was issued to another client");
-    }
-    let redirect_uri = form.get("redirect_uri").cloned().unwrap_or_default();
-    if redirect_uri != code.redirect_uri {
-        return deny("invalid_grant", "redirect_uri mismatch");
-    }
-    if !pkce::verify_s256(&code.pkce_challenge, &code_verifier) {
-        return deny("invalid_grant", "PKCE verification failed");
-    }
+    // Scopes: requested ∩ registered (space-delimited for service clients).
+    let requested_scope = form.get("scope").cloned().unwrap_or_default();
+    let scope = requested_scope
+        .split_whitespace()
+        .filter(|s| client.scopes.iter().any(|allowed| allowed == s))
+        .collect::<Vec<_>>()
+        .join(" ");
 
-    // Consume-and-issue in one transaction (§4.9 item 13): the affected-row
-    // count is the single-use verdict; a racing replay loses here.
-    let issued = {
-        match consume_and_issue(&state, &code_hash, &code).await {
-            Ok(Some(token)) => Some(token),
-            Ok(None) => None, // lost the race / already consumed / identity gone
-            Err(err) => {
-                tracing::error!(error = %err, "token issuance failed");
-                record(
-                    &state,
-                    AuditEvent {
-                        actor: ACTOR_SYSTEM,
-                        action: "token.issue",
-                        client_id: Some(client.client_id.as_str()),
-                        subject: Some(code.subject.as_str()),
-                        ip: None,
-                        result: RESULT_ERROR,
-                        detail: Some(serde_json::json!({ "reason": "issuance_error" })),
-                    },
-                )
-                .await;
-                return token_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "server_error",
-                    "token issuance failed",
-                );
-            }
+    let Some(key) = state.config.keyring.signing() else {
+        return token_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "signing keys unavailable",
+        );
+    };
+    let (access_token, expires_in) = match token::mint_access_token(
+        key,
+        &state.config.public_url,
+        &client.client_id,
+        &auds,
+        &scope,
+        state.config.m2m_token_ttl_secs,
+    ) {
+        Ok(issued) => issued,
+        Err(err) => {
+            tracing::error!(error = %err, "m2m token mint failed");
+            return token_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "token issuance failed",
+            );
         }
-    };
-    let Some((id_token, expires_in)) = issued else {
-        record_replay(&state, &client_id).await;
-        return deny("invalid_grant", "code already used");
     };
 
     record(
         &state,
         AuditEvent {
             actor: ACTOR_SYSTEM,
-            action: "token.issue",
+            action: "token.m2m",
             client_id: Some(client.client_id.as_str()),
-            subject: Some(code.subject.as_str()),
+            subject: Some(client.client_id.as_str()),
             ip: None,
             result: RESULT_OK,
-            detail: Some(serde_json::json!({ "scope": code.scope, "ttl": expires_in })),
+            detail: Some(serde_json::json!({
+                "aud": auds,
+                "scope": scope,
+                "ttl": expires_in,
+                "auth": "client_credentials",
+            })),
         },
     )
     .await;
@@ -146,76 +166,56 @@ pub async fn token(State(state): State<Arc<AppState>>, body: String) -> Response
         StatusCode::OK,
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({
-            "id_token": id_token,
+            "access_token": access_token,
+            "token_type": "Bearer",
             "expires_in": expires_in,
-            "scope": code.scope,
+            "scope": scope,
         })),
     )
         .into_response()
 }
 
-/// The transactional consume + ID token mint. Returns None when the row was
-/// already consumed (racing replay) or the identity no longer exists.
-///
-/// The transaction exists to make `consumed=1` atomic with the decision to
-/// issue (§4.9 item 13): if the mint fails after the commit, the code is
-/// burned with no token — fail closed, the user simply signs in again.
-async fn consume_and_issue(
-    state: &AppState,
-    code_hash: &str,
-    code: &store::codes::AuthCode,
-) -> crate::error::AppResult<Option<(String, u64)>> {
-    // Lookups happen before the transaction: the pool is small and a query
-    // inside an open transaction would contend for it (single-writer box).
-    let Some(user) = store::users::by_sub(&state.pool, &code.subject).await? else {
-        // Identity purged between authorize and token: fail closed.
-        return Ok(None);
-    };
-    let Some(key) = state.config.keyring.signing() else {
-        // Signing keys vanished mid-flight (config reload): fail closed.
-        return Ok(None);
-    };
-    {
-        let mut tx = state.pool.begin().await?;
-        if !store::codes::consume_in_tx(&mut tx, code_hash).await? {
-            return Ok(None);
-        }
-        tx.commit().await?;
-    }
-    let (id_token, exp) = token::mint_id_token(
-        key,
-        token::MintParams {
-            issuer: &state.config.public_url,
-            client_id: &code.client_id,
-            subject: &user.sub,
-            email: &user.email,
-            email_verified: true,
-            name: user.name.as_deref(),
-            picture: user.picture.as_deref(),
-            nonce: code.nonce.as_deref(),
-            auth_time: code.auth_time.max(0) as u64,
-        },
-    )?;
-    Ok(Some((id_token, exp)))
-}
-
-async fn record_replay(state: &AppState, client_id: &str) {
+/// Deny with audit (§4.9 item 5: failed validations are audited).
+async fn deny_m2m_client(
+    state: &Arc<AppState>,
+    client_hint: Option<&str>,
+    reason: &str,
+) -> Response {
     record(
         state,
         AuditEvent {
             actor: ACTOR_SYSTEM,
-            action: "token.issue",
-            client_id: Some(client_id),
+            action: "token.m2m",
+            client_id: client_hint,
             subject: None,
             ip: None,
             result: RESULT_DENIED,
-            detail: Some(serde_json::json!({ "reason": "code_replay" })),
+            detail: Some(serde_json::json!({ "reason": reason })),
         },
     )
     .await;
+    token_error(
+        StatusCode::UNAUTHORIZED,
+        "invalid_client",
+        "client authentication failed",
+    )
 }
 
-fn token_error(status: StatusCode, code: &str, description: &str) -> Response {
+fn resolve_audiences(client: &store::clients::Client, requested: &str) -> Option<Vec<String>> {
+    let requested: Vec<String> = requested.split_whitespace().map(str::to_owned).collect();
+    if requested.is_empty() {
+        if client.audiences.len() == 1 {
+            return Some(client.audiences.clone());
+        }
+        return None;
+    }
+    if requested.iter().all(|aud| client.audiences.contains(aud)) {
+        return Some(requested);
+    }
+    None
+}
+
+pub(crate) fn token_error(status: StatusCode, code: &str, description: &str) -> Response {
     (
         status,
         [(header::CACHE_CONTROL, "no-store")],
@@ -225,13 +225,11 @@ fn token_error(status: StatusCode, code: &str, description: &str) -> Response {
 }
 
 /// Minimal urlencoded form parser (tolerates a missing Content-Type).
-fn parse_form(body: &str) -> HashMap<String, String> {
+pub(crate) fn parse_form(body: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for pair in body.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = percent_decode(k);
-        let value = percent_decode(v);
-        map.insert(key, value);
+        map.insert(percent_decode(k), percent_decode(v));
     }
     map
 }

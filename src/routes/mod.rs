@@ -11,6 +11,7 @@ pub mod jwks;
 pub mod login;
 pub mod pages;
 pub mod token;
+pub mod token_authcode;
 
 use std::sync::Arc;
 
