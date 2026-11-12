@@ -1,0 +1,45 @@
+# AutQ — staging systemd instance (A8 prerequisite; D8 environment
+# separation). Identical hardening to autq.service, distinct state, keys,
+# Google client, admin token, and listener. staging and production NEVER
+# share signing keys, the oidc_keys table, the SQLite database, or the
+# Google client (§4.4 D8) — a staging compromise must not forge production
+# tokens.
+
+[Unit]
+Description=AutQ identity provider (staging)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=autq
+Group=autq
+ExecStart=/srv/autq/bin/autq serve --env-file /etc/autq/autq-staging.env
+WorkingDirectory=/srv/autq
+Restart=on-failure
+RestartSec=2
+EnvironmentFile=/etc/autq/autq-staging.env
+
+LoadCredential=signing-keys:/etc/autq/secrets-staging/keys
+LoadCredential=audit-hmac-key:/etc/autq/secrets-staging/audit-hmac.key
+LoadCredential=admin-token:/etc/autq/secrets-staging/admin-token
+LoadCredential=google-client-secret:/etc/autq/secrets-staging/google-client-secret
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/autq-staging
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

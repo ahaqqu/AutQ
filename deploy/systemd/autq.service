@@ -1,0 +1,55 @@
+# AutQ — production systemd unit (DokumenQ pattern, §5).
+#
+# Deployed to /etc/systemd/system/autq.service by the vps applier (V1).
+# Secrets arrive exclusively via LoadCredential= (§4.9 item 16): key
+# material never enters the process environment or `systemctl show`.
+# The service listens on loopback only; nginx terminates TLS (deploy/nginx).
+
+[Unit]
+Description=AutQ identity provider (ahaqqu.com fleet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=autq
+Group=autq
+ExecStart=/srv/autq/bin/autq serve --env-file /etc/autq/autq.env
+WorkingDirectory=/srv/autq
+Restart=on-failure
+RestartSec=2
+
+# Environment (non-secret knobs); secrets are *_FILE paths pointing into
+# $CREDENTIALS_DIRECTORY (loaded below).
+EnvironmentFile=/etc/autq/autq.env
+
+# Credentials (§5, Rev 2 item 16): 0400 root-owned files exposed read-only
+# to the service via $CREDENTIALS_DIRECTORY.
+LoadCredential=signing-keys:/etc/autq/secrets/keys
+LoadCredential=audit-hmac-key:/etc/autq/secrets/audit-hmac.key
+LoadCredential=admin-token:/etc/autq/secrets/admin-token
+LoadCredential=google-client-secret:/etc/autq/secrets/google-client-secret
+
+# Sandbox (§5 hardening list).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/autq
+# /srv/autq is read-only for the binary; state lives in /var/lib/autq.
+MemoryMax=256M
+TasksMax=64
+
+# Restart policy is the availability lever ("reliable not redundant", §4.5):
+# the unit self-heals; rollback is `vps-deploy autq --rollback` (§7.2).
+
+[Install]
+WantedBy=multi-user.target
