@@ -79,3 +79,20 @@ pub async fn by_id(pool: &SqlitePool, id: i64) -> AppResult<Option<User>> {
         picture: row.4,
     }))
 }
+
+/// Lookup by canonical `sub` (token issuance path).
+pub async fn by_sub(pool: &SqlitePool, sub: &str) -> AppResult<Option<User>> {
+    let row = sqlx::query_as::<_, (i64, String, String, Option<String>, Option<String>)>(
+        "SELECT id, sub, email, name, picture FROM users WHERE sub = ?",
+    )
+    .bind(sub)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| User {
+        id: row.0,
+        sub: row.1,
+        email: row.2,
+        name: row.3,
+        picture: row.4,
+    }))
+}

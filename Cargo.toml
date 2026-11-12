@@ -22,6 +22,7 @@ sha2 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
 getrandom = "0.3"
+rsa = "0.10"
 tower-sessions = "0.15"
 tower-sessions-sqlx-store = { version = "0.16", features = ["sqlite"] }
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }

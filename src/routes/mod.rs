@@ -1,10 +1,14 @@
 //! Router assembly: routes + session layer (tower-sessions) + tracing.
 
+pub mod authorize;
+pub mod discovery;
 pub mod google;
 pub mod health;
 pub mod home;
+pub mod jwks;
 pub mod login;
 pub mod pages;
+pub mod token;
 
 use std::sync::Arc;
 
@@ -35,6 +39,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/login/google", get(google::start))
         .route("/login/google/callback", get(google::callback))
         .route("/logout", post(home::logout))
+        // OIDC core (A3, §4.3)
+        .route("/authorize", get(authorize::authorize))
+        .route("/token", post(token::token))
+        .route(
+            "/.well-known/openid-configuration",
+            get(discovery::discovery),
+        )
+        .route("/.well-known/jwks.json", get(jwks::jwks))
         .fallback(fallback)
         .layer(session_layer)
         .layer(tower_http::trace::TraceLayer::new_for_http())

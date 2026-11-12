@@ -75,6 +75,9 @@ pub struct Config {
     pub session_cookie_name: String,
     /// `Secure` attribute; required (and only meaningful) with `__Host-` over TLS.
     pub session_cookie_secure: bool,
+    /// RS256 signing key (§4.4). `None` only in dev without a key file — the
+    /// OIDC core then fails closed (503) on its endpoints.
+    pub signing_key: Option<crate::oidc::keys::SigningKey>,
 }
 
 impl Config {
@@ -151,6 +154,26 @@ impl Config {
             default_secure
         };
 
+        // RS256 signing key (§4.4): required in staging/production; optional
+        // in dev, where the OIDC core fails closed until one is configured.
+        let signing_key = match env_path("AUTQ_SIGNING_KEY_FILE") {
+            Some(path) => {
+                let pem = read_secret_file(&path)?;
+                Some(crate::oidc::keys::SigningKey::from_pkcs8_pem(&pem)?)
+            }
+            None => {
+                if environment != Environment::Dev {
+                    return Err(AppError::Config(
+                        "AUTQ_SIGNING_KEY_FILE is required in staging/production".to_owned(),
+                    ));
+                }
+                tracing::warn!(
+                    "AUTQ_SIGNING_KEY_FILE unset in dev: OIDC endpoints will fail closed"
+                );
+                None
+            }
+        };
+
         Ok(Config {
             listen,
             public_url,
@@ -164,6 +187,7 @@ impl Config {
             session_ttl_absolute_secs,
             session_cookie_name,
             session_cookie_secure,
+            signing_key,
         })
     }
 }

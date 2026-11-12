@@ -10,6 +10,7 @@ pub mod error;
 pub mod google;
 pub mod i18n;
 pub mod logging;
+pub mod oidc;
 pub mod routes;
 pub mod session_keys;
 pub mod state;

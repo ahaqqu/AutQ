@@ -55,6 +55,13 @@ environment always wins):
 | `AUTQ_DB_URL` | sqlx SQLite URL | `sqlite://data/autq.db?mode=rwc` |
 | `AUTQ_ENV` | `dev` \| `staging` \| `production` | `dev` |
 | `AUTQ_AUDIT_HMAC_KEY_FILE` | 0600 key file for audit subject tags (32 raw/hex bytes); required in staging/production | unset (ephemeral in dev) |
+| `AUTQ_GOOGLE_CLIENT_ID` | Google OAuth client ID (one client for the fleet, §9.9) | unset (sign-in shows "not configured") |
+| `AUTQ_GOOGLE_CLIENT_SECRET_FILE` | 0600 file with the Google client secret | unset |
+| `AUTQ_GOOGLE_ISSUER` | Upstream issuer URL (tests point this at a mock) | `https://accounts.google.com` |
+| `AUTQ_SIGNING_KEY_FILE` | 0600 PKCS#8 RSA private key for RS256 ID tokens (§4.4); required in staging/production | unset (OIDC endpoints fail closed in dev) |
+| `AUTQ_SESSION_COOKIE` | Session cookie name | `__Host-autq_session` (prod/staging), `autq_session` (dev) |
+| `AUTQ_SESSION_TTL_SLIDING_SECS` | Sliding session refresh window | `604800` (7 days) |
+| `AUTQ_SESSION_TTL_ABSOLUTE_SECS` | Absolute session lifetime cap (§4.5) | `2592000` (30 days) |
 
 Secrets never live in the environment or the repo (§4.9 item 16): every
 secret is a `*_FILE` path pointing at a 0600 file, delivered on the VPS via
@@ -62,10 +69,24 @@ systemd `LoadCredential=`. Production deployment (systemd unit, nginx,
 backups, staging isolation) lands with A7/A8; the SQLite database is created
 and migrated automatically on first boot.
 
+## OIDC surface (A3)
+
+| Endpoint | Notes |
+|---|---|
+| `GET /.well-known/openid-configuration` | Discovery; RS256, S256 PKCE, RFC 9207 `iss`; no `userinfo_endpoint` in v1 (Rev 2 D5) |
+| `GET /.well-known/jwks.json` | Public signing keys with `kid` (RFC 7638 thumbprint) |
+| `GET /authorize` | Authorization code; PKCE S256 **required** (`plain` rejected), `nonce` + `state` required, exact redirect match |
+| `POST /token` | `authorization_code` grant; transactional single-use codes; **ID token only** (5 min TTL, `nonce` echo) — no access token for interactive clients (D5) |
+
+Client registration (first-party RPs + service clients) arrives with A4's
+sealed admin path; until then the `clients` table is populated by operators
+directly.
+
 ## Layout
 
 ```
 src/            axum app (lib + thin main); modules stay ≤ ~300 lines
+src/oidc/       RS256 keys (RFC 7638 kid), PKCE, ID-token minting
 migrations/     sqlx migrations, applied at boot
 tests/          in-process route tests (oneshot seam) + upstream-IdP mock
 docs/           architecture + runbooks

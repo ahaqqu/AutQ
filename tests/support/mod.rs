@@ -16,6 +16,7 @@ use std::sync::Arc;
 use axum::http::{header, HeaderValue};
 use axum::Router;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use tower::ServiceExt;
 
 use autq::config::{Config, Environment};
 use autq::state::AppState;
@@ -68,8 +69,100 @@ pub async fn test_state_with_google(issuer: String) -> Arc<AppState> {
         session_ttl_absolute_secs: 30 * 24 * 3600,
         session_cookie_name: "autq_session".to_owned(),
         session_cookie_secure: false,
+        signing_key: Some(autq::oidc::keys::SigningKey::from_pkcs8_pem(SIGNING_KEY_PEM).unwrap()),
     };
     AppState::new(pool, config)
+}
+
+/// Synthetic RS256 fixture (§4.9 item 7): generated for tests only, never a
+/// real secret. Tests exercise RS256 sign/verify end-to-end with it.
+pub const SIGNING_KEY_PEM: &str = include_str!("fixtures/test_signing_key.pem");
+
+/// Register a relying party client for protocol tests.
+pub async fn register_client(state: &AppState, client_id: &str, redirect_uri: &str) {
+    autq::store::clients::insert(
+        &state.pool,
+        &autq::store::clients::NewClient {
+            client_id: client_id.to_owned(),
+            redirect_uris: vec![redirect_uri.to_owned()],
+            scopes: vec![
+                "openid".to_owned(),
+                "email".to_owned(),
+                "profile".to_owned(),
+            ],
+            skip_consent: true,
+            pkce_required: true,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Drive the Google sign-in round-trip (steps shared by login/OIDC tests);
+/// returns the cookie jar of the authenticated session.
+pub async fn login_via_google(
+    app: &Router,
+    _mock: &mock_google::MockGoogle,
+    continue_to: &str,
+) -> Vec<(String, String)> {
+    let browser = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let mut jar: Vec<(String, String)> = Vec::new();
+
+    // 1. Start the OAuth round-trip at AutQ.
+    let start = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(format!("/login/google?lang=en&continue={continue_to}"))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(start.status(), axum::http::StatusCode::SEE_OTHER);
+    capture_cookies(&start, &mut jar);
+    let authorize_url = start
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    // 2. The mock upstream "authenticates" and bounces back with code + state.
+    let bounced = browser.get(&authorize_url).send().await.unwrap();
+    assert_eq!(bounced.status(), axum::http::StatusCode::SEE_OTHER);
+    let callback_uri = bounced
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let callback_path = match callback_uri.find("/login/") {
+        Some(idx) => callback_uri[idx..].to_owned(),
+        None => callback_uri,
+    };
+
+    // 3. Callback at AutQ with the browser's session cookie.
+    let callback = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(format!("{callback_path}&lang=en"))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(callback.status(), axum::http::StatusCode::SEE_OTHER);
+    capture_cookies(&callback, &mut jar);
+    jar
 }
 
 pub fn test_router(state: Arc<AppState>) -> Router {
