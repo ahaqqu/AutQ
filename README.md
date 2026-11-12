@@ -32,6 +32,7 @@ authentication — sign in once, be signed in across the family of apps.
 
 ```sh
 cargo build --release          # single static-ish binary: target/release/autq
+target/release/autq keygen --out secrets/signing.pem   # RS256 key, 0600, prints its kid
 cargo test                     # in-process route tests against real SQLite
 cargo clippy --all-targets -- -D warnings
 ```
@@ -58,7 +59,9 @@ environment always wins):
 | `AUTQ_GOOGLE_CLIENT_ID` | Google OAuth client ID (one client for the fleet, §9.9) | unset (sign-in shows "not configured") |
 | `AUTQ_GOOGLE_CLIENT_SECRET_FILE` | 0600 file with the Google client secret | unset |
 | `AUTQ_GOOGLE_ISSUER` | Upstream issuer URL (tests point this at a mock) | `https://accounts.google.com` |
-| `AUTQ_SIGNING_KEY_FILE` | 0600 PKCS#8 RSA private key for RS256 ID tokens (§4.4); required in staging/production | unset (OIDC endpoints fail closed in dev) |
+| `AUTQ_SIGNING_KEY_FILE` | 0600 PKCS#8 RSA private key for RS256 ID tokens (§4.4); single-key mode | unset |
+| `AUTQ_KEYS_DIR` | Directory of 0600 `*.pem` signing keys — rotation with overlap (§4.4/A5); newest file signs, all served from JWKS; required (one of the two) in staging/production | unset (OIDC endpoints fail closed in dev) |
+| `AUTQ_ADMIN_TOKEN_FILE` | 0600 file with the `/internal/admin` bearer token (A4); unset = admin surface shut | unset |
 | `AUTQ_SESSION_COOKIE` | Session cookie name | `__Host-autq_session` (prod/staging), `autq_session` (dev) |
 | `AUTQ_SESSION_TTL_SLIDING_SECS` | Sliding session refresh window | `604800` (7 days) |
 | `AUTQ_SESSION_TTL_ABSOLUTE_SECS` | Absolute session lifetime cap (§4.5) | `2592000` (30 days) |

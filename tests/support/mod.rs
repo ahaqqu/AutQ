@@ -35,6 +35,15 @@ pub async fn test_state_with_google(issuer: String) -> Arc<AppState> {
 /// Full-control constructor: mock Google issuer + optional admin token for
 /// the sealed `/internal/admin` surface.
 pub async fn test_state_full(issuer: &str, admin_token: Option<&str>) -> Arc<AppState> {
+    test_state_keyring(issuer, admin_token, &[SIGNING_KEY_PEM]).await
+}
+
+/// Constructor with an explicit keyring (rotation tests).
+pub async fn test_state_keyring(
+    issuer: &str,
+    admin_token: Option<&str>,
+    pems: &[&str],
+) -> Arc<AppState> {
     let name = format!("autq_test_{}", hex(&random_bytes(8)));
     let url = format!("sqlite://file/{name}?mode=memory&cache=shared");
     let options: SqliteConnectOptions = url.parse().unwrap();
@@ -75,7 +84,7 @@ pub async fn test_state_full(issuer: &str, admin_token: Option<&str>) -> Arc<App
         session_ttl_absolute_secs: 30 * 24 * 3600,
         session_cookie_name: "autq_session".to_owned(),
         session_cookie_secure: false,
-        signing_key: Some(autq::oidc::keys::SigningKey::from_pkcs8_pem(SIGNING_KEY_PEM).unwrap()),
+        keyring: autq::oidc::keys::Keyring::from_pems(pems).unwrap(),
         admin_token: admin_token.map(str::to_owned),
     };
     AppState::new(pool, config)

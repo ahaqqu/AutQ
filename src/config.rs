@@ -75,9 +75,10 @@ pub struct Config {
     pub session_cookie_name: String,
     /// `Secure` attribute; required (and only meaningful) with `__Host-` over TLS.
     pub session_cookie_secure: bool,
-    /// RS256 signing key (§4.4). `None` only in dev without a key file — the
-    /// OIDC core then fails closed (503) on its endpoints.
-    pub signing_key: Option<crate::oidc::keys::SigningKey>,
+    /// RS256 signing keys (§4.4): `AUTQ_KEYS_DIR` (rotation with overlap) or
+    /// the single-file `AUTQ_SIGNING_KEY_FILE`. An empty keyring (dev without
+    /// either) makes the OIDC core fail closed (400/503) on its endpoints.
+    pub keyring: crate::oidc::keys::Keyring,
     /// Admin bearer token for the sealed `/internal/admin` surface (§4.6).
     /// Unset ⇒ the admin surface is shut entirely (fail closed).
     pub admin_token: Option<String>,
@@ -157,23 +158,32 @@ impl Config {
             default_secure
         };
 
-        // RS256 signing key (§4.4): required in staging/production; optional
-        // in dev, where the OIDC core fails closed until one is configured.
-        let signing_key = match env_path("AUTQ_SIGNING_KEY_FILE") {
-            Some(path) => {
-                let pem = read_secret_file(&path)?;
-                Some(crate::oidc::keys::SigningKey::from_pkcs8_pem(&pem)?)
+        // RS256 signing keys (§4.4/A5): AUTQ_KEYS_DIR (multi-key, rotation
+        // with overlap) or the single AUTQ_SIGNING_KEY_FILE; exactly one.
+        let keys_dir = env_path("AUTQ_KEYS_DIR");
+        let key_file = env_path("AUTQ_SIGNING_KEY_FILE");
+        let keyring = match (keys_dir, key_file) {
+            (Some(_), Some(_)) => {
+                return Err(AppError::Config(
+                    "set AUTQ_KEYS_DIR or AUTQ_SIGNING_KEY_FILE, not both".to_owned(),
+                ));
             }
-            None => {
+            (Some(dir), None) => crate::oidc::keys::Keyring::from_dir(&dir)?,
+            (None, Some(path)) => {
+                let pem = read_secret_file(&path)?;
+                crate::oidc::keys::Keyring::single(&pem)?
+            }
+            (None, None) => {
                 if environment != Environment::Dev {
                     return Err(AppError::Config(
-                        "AUTQ_SIGNING_KEY_FILE is required in staging/production".to_owned(),
+                        "AUTQ_KEYS_DIR or AUTQ_SIGNING_KEY_FILE is required in staging/production"
+                            .to_owned(),
                     ));
                 }
                 tracing::warn!(
-                    "AUTQ_SIGNING_KEY_FILE unset in dev: OIDC endpoints will fail closed"
+                    "no signing keys configured in dev: OIDC endpoints will fail closed"
                 );
-                None
+                crate::oidc::keys::Keyring::default()
             }
         };
 
@@ -195,7 +205,7 @@ impl Config {
             session_ttl_absolute_secs,
             session_cookie_name,
             session_cookie_secure,
-            signing_key,
+            keyring,
             admin_token,
         })
     }

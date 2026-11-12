@@ -22,6 +22,8 @@ sha2 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
 getrandom = "0.3"
+# RSA keygen OS RNG: rand_core-0.10 trait impls live in getrandom 0.4's SysRng
+sysrng = { package = "getrandom", version = "0.4", features = ["sys_rng"] }
 rsa = "0.10"
 tower-sessions = "0.15"
 tower-sessions-sqlx-store = { version = "0.16", features = ["sqlite"] }
@@ -37,6 +39,15 @@ http-body-util = "0.1"
 # Mock Google upstream: mint ES256 ID tokens the openidconnect client validates.
 p256 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+
+# RSA keygen is impractically slow unoptimized in dev/test builds; the crypto
+# core gets release-grade codegen even in dev (test keygen uses 1024-bit keys).
+[profile.dev.package."crypto-bigint"]
+opt-level = 3
+[profile.dev.package."crypto-common"]
+opt-level = 3
+[profile.dev.package."rsa"]
+opt-level = 3
 
 [lints.rust]
 unsafe_code = "forbid"

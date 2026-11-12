@@ -171,7 +171,7 @@ async fn consume_and_issue(
         // Identity purged between authorize and token: fail closed.
         return Ok(None);
     };
-    let Some(key) = state.config.signing_key.as_ref() else {
+    let Some(key) = state.config.keyring.signing() else {
         // Signing keys vanished mid-flight (config reload): fail closed.
         return Ok(None);
     };
