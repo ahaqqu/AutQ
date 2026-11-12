@@ -59,6 +59,11 @@ pub async fn token(State(state): State<Arc<AppState>>, body: String) -> Response
     else {
         return deny("invalid_client", "unknown client_id");
     };
+    if client.revoked || client.is_service() {
+        // Revoked rows are dead to every grant (§4.7 item 4); service
+        // clients authenticate via client_credentials (A6), not this grant.
+        return deny("invalid_client", "client not permitted for this grant");
+    }
 
     let code_hash = store::codes::code_hash_of(&raw_code);
     let Some(code) = store::codes::find(&state.pool, &code_hash)

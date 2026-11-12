@@ -29,6 +29,12 @@ pub async fn test_state() -> Arc<AppState> {
 /// Like [`test_state`], but with Google sign-in pointed at `issuer`
 /// (a mock upstream). Empty issuer ⇒ Google sign-in unconfigured.
 pub async fn test_state_with_google(issuer: String) -> Arc<AppState> {
+    test_state_full(&issuer, None).await
+}
+
+/// Full-control constructor: mock Google issuer + optional admin token for
+/// the sealed `/internal/admin` surface.
+pub async fn test_state_full(issuer: &str, admin_token: Option<&str>) -> Arc<AppState> {
     let name = format!("autq_test_{}", hex(&random_bytes(8)));
     let url = format!("sqlite://file/{name}?mode=memory&cache=shared");
     let options: SqliteConnectOptions = url.parse().unwrap();
@@ -59,7 +65,7 @@ pub async fn test_state_with_google(issuer: String) -> Arc<AppState> {
         environment: Environment::Dev,
         audit_hmac_key: random_bytes(32).try_into().unwrap(),
         google_issuer: if google_configured {
-            issuer
+            issuer.to_owned()
         } else {
             "https://accounts.google.com".to_owned()
         },
@@ -70,6 +76,7 @@ pub async fn test_state_with_google(issuer: String) -> Arc<AppState> {
         session_cookie_name: "autq_session".to_owned(),
         session_cookie_secure: false,
         signing_key: Some(autq::oidc::keys::SigningKey::from_pkcs8_pem(SIGNING_KEY_PEM).unwrap()),
+        admin_token: admin_token.map(str::to_owned),
     };
     AppState::new(pool, config)
 }
@@ -84,12 +91,16 @@ pub async fn register_client(state: &AppState, client_id: &str, redirect_uri: &s
         &state.pool,
         &autq::store::clients::NewClient {
             client_id: client_id.to_owned(),
+            kind: autq::store::clients::Kind::Rp,
             redirect_uris: vec![redirect_uri.to_owned()],
             scopes: vec![
                 "openid".to_owned(),
                 "email".to_owned(),
                 "profile".to_owned(),
             ],
+            audiences: vec![],
+            secret_hash: None,
+            public_jwk: None,
             skip_consent: true,
             pkce_required: true,
         },
