@@ -21,6 +21,14 @@ const DEFAULT_SESSION_TTL_SLIDING_SECS: u64 = 7 * 24 * 3600;
 const DEFAULT_SESSION_TTL_ABSOLUTE_SECS: u64 = 30 * 24 * 3600;
 /// m2m access-token TTL (§4.4: ≤ 15 min, hard-capped).
 const DEFAULT_M2M_TOKEN_TTL_SECS: u64 = 900;
+/// Per-IP rate-limit defaults (§4.9 item 3): requests/second per scope.
+/// The capacity envelope (§4.12) peaks at ~2 logins/s fleet-wide, so these
+/// are generous for humans and painful for scripts.
+const DEFAULT_RATE_LIMIT_AUTHORIZE_PER_SEC: u64 = 20;
+const DEFAULT_RATE_LIMIT_TOKEN_PER_SEC: u64 = 20;
+const DEFAULT_RATE_LIMIT_LOGIN_PER_SEC: u64 = 5;
+/// JWKS (§4.9 item 11): generous burst for RPs revalidating after rotation.
+const DEFAULT_RATE_LIMIT_JWKS_PER_SEC: u64 = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Environment {
@@ -86,6 +94,11 @@ pub struct Config {
     pub admin_token: Option<String>,
     /// m2m access-token TTL (§4.4: hard cap 900 s / 15 min).
     pub m2m_token_ttl_secs: u64,
+    /// Per-IP rate limits (§4.9 item 3), requests/second per scope.
+    pub rate_limit_authorize_per_sec: u64,
+    pub rate_limit_token_per_sec: u64,
+    pub rate_limit_login_per_sec: u64,
+    pub rate_limit_jwks_per_sec: u64,
 }
 
 impl Config {
@@ -191,6 +204,23 @@ impl Config {
             }
         };
 
+        let rate_limit_authorize_per_sec = env_parsed(
+            "AUTQ_RATE_LIMIT_AUTHORIZE_PER_SEC",
+            &DEFAULT_RATE_LIMIT_AUTHORIZE_PER_SEC.to_string(),
+        )?;
+        let rate_limit_token_per_sec = env_parsed(
+            "AUTQ_RATE_LIMIT_TOKEN_PER_SEC",
+            &DEFAULT_RATE_LIMIT_TOKEN_PER_SEC.to_string(),
+        )?;
+        let rate_limit_login_per_sec = env_parsed(
+            "AUTQ_RATE_LIMIT_LOGIN_PER_SEC",
+            &DEFAULT_RATE_LIMIT_LOGIN_PER_SEC.to_string(),
+        )?;
+        let rate_limit_jwks_per_sec = env_parsed(
+            "AUTQ_RATE_LIMIT_JWKS_PER_SEC",
+            &DEFAULT_RATE_LIMIT_JWKS_PER_SEC.to_string(),
+        )?;
+
         let m2m_token_ttl_secs = env_parsed(
             "AUTQ_M2M_TOKEN_TTL_SECS",
             &DEFAULT_M2M_TOKEN_TTL_SECS.to_string(),
@@ -223,6 +253,10 @@ impl Config {
             keyring,
             admin_token,
             m2m_token_ttl_secs,
+            rate_limit_authorize_per_sec,
+            rate_limit_token_per_sec,
+            rate_limit_login_per_sec,
+            rate_limit_jwks_per_sec,
         })
     }
 }

@@ -25,7 +25,7 @@ authentication — sign in once, be signed in across the family of apps.
 | A6 | m2m: `client_credentials`, audience-scoped short-TTL tokens | planned |
 | A7 | VPS deployment: hardened systemd unit, nginx, backups | this PR |
 | A8 | Staging + login smoke test + OIDC conformance subset gate | this PR |
-| A9 | Hardening: rate limits, CSP/secure headers, audit coverage | planned |
+| A9 | Hardening: rate limits, CSP/secure headers, audit coverage | this PR |
 | A10 | Account deletion cascade + per-app deletion contract | planned |
 
 Promotion to production is gated on the staging smoke (A8):
@@ -71,6 +71,10 @@ environment always wins):
 | `AUTQ_SESSION_COOKIE` | Session cookie name | `__Host-autq_session` (prod/staging), `autq_session` (dev) |
 | `AUTQ_SESSION_TTL_SLIDING_SECS` | Sliding session refresh window | `604800` (7 days) |
 | `AUTQ_SESSION_TTL_ABSOLUTE_SECS` | Absolute session lifetime cap (§4.5) | `2592000` (30 days) |
+| `AUTQ_RATE_LIMIT_AUTHORIZE_PER_SEC` | Per-IP `/authorize` limit (§4.9 item 3) | `20` |
+| `AUTQ_RATE_LIMIT_TOKEN_PER_SEC` | Per-IP `/token` limit | `20` |
+| `AUTQ_RATE_LIMIT_LOGIN_PER_SEC` | Per-IP Google-login limit | `5` |
+| `AUTQ_RATE_LIMIT_JWKS_PER_SEC` | Per-IP JWKS limit (§4.9 item 11) | `50` |
 
 Secrets never live in the environment or the repo (§4.9 item 16): every
 secret is a `*_FILE` path pointing at a 0600 file, delivered on the VPS via

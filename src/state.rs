@@ -1,5 +1,6 @@
 //! Shared application state and database pool construction.
 
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use tokio::sync::OnceCell;
 
 use crate::config::Config;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
     pub config: Arc<Config>,
@@ -19,6 +20,19 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// Google discovery document, fetched lazily once per process.
     pub google_metadata: OnceCell<CoreProviderMetadata>,
+    /// Per-IP rate limiters (§4.9 item 3), built once at construction.
+    pub limiters: Option<crate::ratelimit::Limiters>,
+}
+
+impl fmt::Debug for AppState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Manual impl: limiters/key material are not renderable; never
+        // debug-print anything secret-shaped.
+        f.debug_struct("AppState")
+            .field("config", &self.config)
+            .field("http", &self.http)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AppState {
@@ -34,6 +48,7 @@ impl AppState {
             .expect("reqwest client construction");
         Arc::new(Self {
             pool,
+            limiters: Some(crate::ratelimit::Limiters::new(&config)),
             config: Arc::new(config),
             http,
             google_metadata: OnceCell::new(),
