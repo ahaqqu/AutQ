@@ -13,6 +13,12 @@ use crate::error::{AppError, AppResult};
 const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 const DEFAULT_PUBLIC_URL: &str = "http://127.0.0.1:8080";
 const DEFAULT_DB_URL: &str = "sqlite://data/autq.db?mode=rwc";
+const DEFAULT_GOOGLE_ISSUER: &str = "https://accounts.google.com";
+/// Sliding refresh window for the SSO session cookie (§4.5).
+const DEFAULT_SESSION_TTL_SLIDING_SECS: u64 = 7 * 24 * 3600;
+/// Absolute lifetime cap — sliding-only refresh would let a session never
+/// expire, which is not what "revocable" means (§4.5).
+const DEFAULT_SESSION_TTL_ABSOLUTE_SECS: u64 = 30 * 24 * 3600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Environment {
@@ -54,6 +60,21 @@ pub struct Config {
     /// HMAC key used to derive `audit_log.subject_tag` (§4.9 item 5): logs
     /// correlate subjects without storing raw identifiers.
     pub audit_hmac_key: [u8; 32],
+    /// Google upstream issuer (default: real Google; tests point at a mock).
+    pub google_issuer: String,
+    /// Google OAuth client ID — one client for the whole fleet (§9.9).
+    pub google_client_id: Option<String>,
+    /// Google OAuth client secret, read from a file (§4.9 item 16).
+    pub google_client_secret: Option<String>,
+    /// Sliding session lifetime (seconds).
+    pub session_ttl_sliding_secs: u64,
+    /// Absolute session lifetime cap (seconds).
+    pub session_ttl_absolute_secs: u64,
+    /// Session cookie name. Production/staging use the `__Host-` prefix so the
+    /// browser enforces host-only + Secure + Path=/ (§4.5/D10).
+    pub session_cookie_name: String,
+    /// `Secure` attribute; required (and only meaningful) with `__Host-` over TLS.
+    pub session_cookie_secure: bool,
 }
 
 impl Config {
@@ -85,12 +106,64 @@ impl Config {
             }
         };
 
+        let google_issuer = env_str("AUTQ_GOOGLE_ISSUER", DEFAULT_GOOGLE_ISSUER);
+        let google_client_id = env_opt_str("AUTQ_GOOGLE_CLIENT_ID");
+        let google_client_secret = match env_path("AUTQ_GOOGLE_CLIENT_SECRET_FILE") {
+            Some(path) => Some(read_secret_file(&path)?),
+            None => None,
+        };
+        if environment != Environment::Dev && google_client_id.is_none() {
+            return Err(AppError::Config(
+                "AUTQ_GOOGLE_CLIENT_ID is required in staging/production".to_owned(),
+            ));
+        }
+        if google_client_id.is_some() != google_client_secret.is_some() {
+            return Err(AppError::Config(
+                "AUTQ_GOOGLE_CLIENT_ID and AUTQ_GOOGLE_CLIENT_SECRET_FILE must be set together"
+                    .to_owned(),
+            ));
+        }
+
+        let session_ttl_sliding_secs = env_parsed(
+            "AUTQ_SESSION_TTL_SLIDING_SECS",
+            &DEFAULT_SESSION_TTL_SLIDING_SECS.to_string(),
+        )?;
+        let session_ttl_absolute_secs = env_parsed(
+            "AUTQ_SESSION_TTL_ABSOLUTE_SECS",
+            &DEFAULT_SESSION_TTL_ABSOLUTE_SECS.to_string(),
+        )?;
+        if session_ttl_absolute_secs < session_ttl_sliding_secs {
+            return Err(AppError::Config(
+                "AUTQ_SESSION_TTL_ABSOLUTE_SECS must be ≥ AUTQ_SESSION_TTL_SLIDING_SECS".to_owned(),
+            ));
+        }
+        let (default_cookie_name, default_secure) = if environment == Environment::Dev {
+            ("autq_session", false)
+        } else {
+            // `__Host-` prefix: the browser enforces host-only, Secure, Path=/
+            // (§4.5 D10). Requires TLS in front (nginx + certbot, §5).
+            ("__Host-autq_session", true)
+        };
+        let session_cookie_name = env_str("AUTQ_SESSION_COOKIE", default_cookie_name);
+        let session_cookie_secure = if env_opt_str("AUTQ_SESSION_COOKIE_SECURE").is_some() {
+            env_opt_str("AUTQ_SESSION_COOKIE_SECURE").as_deref() == Some("true")
+        } else {
+            default_secure
+        };
+
         Ok(Config {
             listen,
             public_url,
             db_url,
             environment,
             audit_hmac_key,
+            google_issuer,
+            google_client_id,
+            google_client_secret,
+            session_ttl_sliding_secs,
+            session_ttl_absolute_secs,
+            session_cookie_name,
+            session_cookie_secure,
         })
     }
 }
@@ -119,12 +192,28 @@ fn env_path(name: &str) -> Option<PathBuf> {
     }
 }
 
-/// Read a secret file into exactly 32 key bytes (hex or raw).
-fn read_key_file(path: &Path) -> AppResult<[u8; 32]> {
+fn env_opt_str(name: &str) -> Option<String> {
+    match std::env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Some(value),
+        _ => None,
+    }
+}
+
+/// Read a secret file's trimmed contents (client secrets, keys).
+fn read_secret_file(path: &Path) -> AppResult<String> {
     check_secret_permissions(path)?;
     let raw = std::fs::read_to_string(path)
         .map_err(|err| AppError::Config(format!("cannot read {}: {err}", path.display())))?;
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err(AppError::Config(format!("{} is empty", path.display())));
+    }
+    Ok(trimmed)
+}
+
+/// Read a secret file into exactly 32 key bytes (hex or raw).
+fn read_key_file(path: &Path) -> AppResult<[u8; 32]> {
+    let trimmed = read_secret_file(path)?;
     let bytes = if trimmed.len() == 64 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
         (0..32)
             .map(|i| {

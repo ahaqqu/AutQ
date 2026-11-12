@@ -1,9 +1,12 @@
 //! Shared application state and database pool construction.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use openidconnect::core::CoreProviderMetadata;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::SqlitePool;
+use tokio::sync::OnceCell;
 
 use crate::config::Config;
 
@@ -11,13 +14,29 @@ use crate::config::Config;
 pub struct AppState {
     pub pool: SqlitePool,
     pub config: Arc<Config>,
+    /// HTTP client for the Google upstream leg: redirects disabled (never
+    /// follow upstream redirects), tight timeouts (§4.2).
+    pub http: reqwest::Client,
+    /// Google discovery document, fetched lazily once per process.
+    pub google_metadata: OnceCell<CoreProviderMetadata>,
 }
 
 impl AppState {
+    /// Build state; fails only if the process-level HTTP client cannot be
+    /// constructed (a startup-grade failure).
+    #[allow(clippy::expect_used)] // reqwest client build failure is unrecoverable at boot
     pub fn new(pool: SqlitePool, config: Config) -> Arc<Self> {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
+            .build()
+            .expect("reqwest client construction");
         Arc::new(Self {
             pool,
             config: Arc::new(config),
+            http,
+            google_metadata: OnceCell::new(),
         })
     }
 }

@@ -1,22 +1,58 @@
-//! Router assembly.
+//! Router assembly: routes + session layer (tower-sessions) + tracing.
 
+pub mod google;
 pub mod health;
+pub mod home;
+pub mod login;
+pub mod pages;
 
 use std::sync::Arc;
 
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
+use tower_sessions::cookie::SameSite;
+use tower_sessions::{ExpiredDeletion, Expiry, SessionManagerLayer};
+use tower_sessions_sqlx_store::SqliteStore;
 
 use crate::state::AppState;
 
 pub fn build_router(state: Arc<AppState>) -> Router {
+    let session_layer = SessionManagerLayer::new(SqliteStore::new(state.pool.clone()))
+        .with_name(state.config.session_cookie_name.clone())
+        .with_secure(state.config.session_cookie_secure)
+        .with_http_only(true)
+        .with_same_site(SameSite::Lax)
+        // Sliding inactivity window (§4.5); the absolute cap is enforced in
+        // `home::current_user_id` from the session-stored creation time.
+        .with_expiry(Expiry::OnInactivity(time::Duration::seconds(
+            state.config.session_ttl_sliding_secs as i64,
+        )));
+
     Router::new()
         .route("/healthz", get(health::healthz))
+        .route("/", get(home::home))
+        .route("/login", get(login::login_page))
+        .route("/login/google", get(google::start))
+        .route("/login/google/callback", get(google::callback))
+        .route("/logout", post(home::logout))
         .fallback(fallback)
+        .layer(session_layer)
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(state)
 }
 
 async fn fallback() -> crate::error::AppError {
     crate::error::AppError::NotFound
+}
+
+/// Run the session-expiry sweeper (§4.5: expired rows must not accumulate).
+pub fn spawn_session_expiry_task(store: SqliteStore) {
+    tokio::spawn(async move {
+        let task = store
+            .clone()
+            .continuously_delete_expired(tokio::time::Duration::from_secs(60));
+        if let Err(err) = task.await {
+            tracing::error!(error = %err, "session expiry sweeper stopped");
+        }
+    });
 }
