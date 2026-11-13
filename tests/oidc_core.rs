@@ -120,6 +120,8 @@ async fn full_code_flow_issues_verifiable_id_token() {
     let (status, json) = exchange_code(&app, &code, RP_VERIFIER).await;
     assert_eq!(status, StatusCode::OK, "token exchange: {json}");
     let id_token = json["id_token"].as_str().expect("id_token present");
+    // RFC 6749 §5.1: `expires_in` is a lifetime in seconds, not a timestamp.
+    assert_eq!(json["expires_in"].as_u64(), Some(300), "expires_in: {json}");
 
     // Verify against the PUBLISHED JWKS (the RP's verification path).
     let jwks = app

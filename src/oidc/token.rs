@@ -48,7 +48,8 @@ pub struct MintParams<'a> {
     pub auth_time: u64,
 }
 
-/// Build claims and sign them with the current key.
+/// Build claims and sign them with the current key. Returns the token and
+/// its TTL in seconds (the value served as `expires_in`).
 pub fn mint_id_token(key: &SigningKey, p: MintParams<'_>) -> AppResult<(String, u64)> {
     let iat = now_unix();
     let exp = iat + ID_TOKEN_TTL_SECS;
@@ -66,5 +67,6 @@ pub fn mint_id_token(key: &SigningKey, p: MintParams<'_>) -> AppResult<(String, 
         auth_time: p.auth_time,
     };
     let token = key.sign(&claims)?;
-    Ok((token, exp))
+    // RFC 6749 §5.1: `expires_in` is a lifetime in seconds, not a timestamp.
+    Ok((token, ID_TOKEN_TTL_SECS))
 }
