@@ -78,6 +78,9 @@ pub struct Config {
     /// RS256 signing key (§4.4). `None` only in dev without a key file — the
     /// OIDC core then fails closed (503) on its endpoints.
     pub signing_key: Option<crate::oidc::keys::SigningKey>,
+    /// Admin bearer token for the sealed `/internal/admin` surface (§4.6).
+    /// Unset ⇒ the admin surface is shut entirely (fail closed).
+    pub admin_token: Option<String>,
 }
 
 impl Config {
@@ -174,6 +177,11 @@ impl Config {
             }
         };
 
+        let admin_token = match env_path("AUTQ_ADMIN_TOKEN_FILE") {
+            Some(path) => Some(read_secret_file(&path)?),
+            None => None,
+        };
+
         Ok(Config {
             listen,
             public_url,
@@ -188,6 +196,7 @@ impl Config {
             session_cookie_name,
             session_cookie_secure,
             signing_key,
+            admin_token,
         })
     }
 }

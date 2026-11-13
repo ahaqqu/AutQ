@@ -1,5 +1,7 @@
 //! Router assembly: routes + session layer (tower-sessions) + tracing.
 
+pub mod admin;
+pub mod admin_validate;
 pub mod authorize;
 pub mod discovery;
 pub mod google;
@@ -41,6 +43,13 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/logout", post(home::logout))
         // OIDC core (A3, §4.3)
         .route("/authorize", get(authorize::authorize))
+        // Sealed admin surface (A4, §4.6) — never proxied publicly (A7)
+        .route(
+            "/internal/admin/clients",
+            post(admin::register_client).get(admin::list_clients),
+        )
+        .route("/internal/admin/clients/revoke", post(admin::revoke_client))
+        .route("/internal/admin/grants", post(admin::set_grant))
         .route("/token", post(token::token))
         .route(
             "/.well-known/openid-configuration",

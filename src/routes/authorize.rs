@@ -41,6 +41,11 @@ pub async fn authorize(
     else {
         return bad_request("unknown client_id");
     };
+    // Revoked and service clients are non-interactive: /authorize is not
+    // theirs (fail closed, no oracle between "unknown" and "revoked").
+    if client.revoked || client.is_service() {
+        return bad_request("unknown client_id");
+    }
     let Some(redirect_uri) = params.get("redirect_uri").cloned() else {
         return bad_request("missing redirect_uri");
     };
@@ -123,6 +128,36 @@ pub async fn authorize(
     // Consent: first-party clients skip it (§1: skip_consent=true).
     if !client.skip_consent {
         return bad_request("consent flow is not part of the v1 profile");
+    }
+
+    // Per-app kill switch (§4.6): a `denied` row blocks this subject+client
+    // pair without a code deploy. Absence = allowed (v1 default). A DB error
+    // denies fail-closed too (§4.9 item 1) — audited under its own reason so
+    // an outage is never mistaken for a policy decision (§4.9 item 5).
+    let grant_denied_reason =
+        match store::grants::authorize_allowed(&state.pool, &user.sub, &client.client_id).await {
+            Ok(true) => None,
+            Ok(false) => Some("app_grant_denied"),
+            Err(err) => {
+                tracing::error!(error = %err, "grant check failed; denying fail-closed");
+                Some("grant_check_error")
+            }
+        };
+    if let Some(reason) = grant_denied_reason {
+        record(
+            &state,
+            AuditEvent {
+                actor: ACTOR_SYSTEM,
+                action: "authorize.grant",
+                client_id: Some(client.client_id.as_str()),
+                subject: Some(user.sub.as_str()),
+                ip: None,
+                result: crate::audit::RESULT_DENIED,
+                detail: Some(serde_json::json!({ "reason": reason })),
+            },
+        )
+        .await;
+        return protocol_error("access_denied", "access to this app is not permitted");
     }
 
     // Issue the authorization code.
