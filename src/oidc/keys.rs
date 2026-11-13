@@ -162,6 +162,9 @@ impl Keyring {
         let pems = paths
             .iter()
             .map(|path| {
+                // Same 0600 discipline as the single-file path (§4.9 item 7):
+                // a keys directory is a directory of secrets.
+                crate::config::check_secret_permissions(path)?;
                 std::fs::read_to_string(path).map_err(|err| {
                     AppError::Config(format!("cannot read {}: {err}", path.display()))
                 })

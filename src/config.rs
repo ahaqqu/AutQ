@@ -280,7 +280,7 @@ fn read_key_file(path: &Path) -> AppResult<[u8; 32]> {
     Ok(key)
 }
 
-fn check_secret_permissions(path: &Path) -> AppResult<()> {
+pub(crate) fn check_secret_permissions(path: &Path) -> AppResult<()> {
     use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::metadata(path)
         .map_err(|err| AppError::Config(format!("cannot stat {}: {err}", path.display())))?;

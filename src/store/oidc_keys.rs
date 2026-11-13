@@ -19,6 +19,9 @@ pub struct KeyEvent {
 
 pub enum KeyEventKind {
     Added,
+    /// A previously retired key file reappeared: retirement cleared, audited
+    /// so the lifecycle trail stays complete.
+    ReAdded,
     Retired,
 }
 
@@ -40,13 +43,20 @@ pub async fn sync(pool: &SqlitePool, keys: &[SigningKey]) -> AppResult<Vec<KeyEv
             .await?;
         if exists.is_some() {
             // Key returned after having been retired: clear the stamp — the
-            // runbook treats re-adding a file as a re-publication.
-            sqlx::query(
+            // runbook treats re-adding a file as a re-publication — and audit
+            // it so the lifecycle trail stays complete.
+            let cleared = sqlx::query(
                 "UPDATE oidc_keys SET retired_at = NULL WHERE kid = ? AND retired_at IS NOT NULL",
             )
             .bind(key.kid())
             .execute(pool)
             .await?;
+            if cleared.rows_affected() > 0 {
+                events.push(KeyEvent {
+                    kid: key.kid().to_owned(),
+                    kind: KeyEventKind::ReAdded,
+                });
+            }
             continue;
         }
         sqlx::query(

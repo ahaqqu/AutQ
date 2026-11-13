@@ -286,6 +286,26 @@ async fn store_sync_retires_missing_keys_and_orders_publication() {
             .unwrap();
     assert!(retired_at.is_some(), "retirement stamped");
 
+    // Boot 4: the retired key file reappears → re-added, stamp cleared,
+    // audited as its own lifecycle event.
+    let ring = autq::oidc::keys::Keyring::from_pems(&[&new_pem, support::SIGNING_KEY_PEM]).unwrap();
+    let events = autq::store::oidc_keys::sync(&state.pool, ring.keys())
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1, "only the re-add is an event");
+    assert!(matches!(
+        events[0].kind,
+        autq::store::oidc_keys::KeyEventKind::ReAdded
+    ));
+    assert_eq!(events[0].kid, old.kid());
+    let (retired_at,): (Option<String>,) =
+        sqlx::query_as("SELECT retired_at FROM oidc_keys WHERE kid = ?")
+            .bind(old.kid())
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert!(retired_at.is_none(), "retirement cleared on re-add");
+
     // Publication order: oldest → newest.
     let order = autq::store::oidc_keys::order_oldest_first(&state.pool)
         .await
