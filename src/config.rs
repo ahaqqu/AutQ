@@ -320,6 +320,9 @@ fn random_key() -> AppResult<[u8; 32]> {
 
 /// Load `KEY=VALUE` lines from `path` into the process environment without
 /// overriding variables that are already set (systemd EnvironmentFile order).
+/// Minimal dotenv-style loader with systemd EnvironmentFile semantics:
+/// whole-line `#` comments only — inline trailing comments are NOT stripped
+/// and would become part of the value (deploy/env examples teach this).
 pub fn load_env_file(path: &Path) -> std::io::Result<usize> {
     let raw = std::fs::read_to_string(path)?;
     let mut loaded = 0usize;

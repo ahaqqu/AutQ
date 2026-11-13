@@ -1,0 +1,13 @@
+# AutQ sudoers fragment (§5, vps applier). Deployed to
+# /etc/sudoers.d/autq (0440). Grants the deploy identity exactly what the
+# DokumenQ deploy contract needs: manage the unit and swap the release tree.
+# No shell escape to root, no broad ALL.
+
+autq-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart autq.service, \
+    /usr/bin/systemctl restart autq-staging.service, \
+    /usr/bin/systemctl status autq.service, \
+    /usr/bin/systemctl status autq-staging.service, \
+    /usr/bin/systemctl start autq.service, \
+    /usr/bin/systemctl stop autq.service, \
+    /usr/bin/rsync --archive --delete /srv/releases/autq/current/ /srv/autq/bin/, \
+    /usr/bin/test -x /srv/autq/bin/autq
