@@ -12,11 +12,9 @@ use tower_sessions::Session;
 use crate::audit::{record, AuditEvent, ACTOR_USER, RESULT_OK};
 use crate::i18n::Lang;
 use crate::routes::{login, pages};
+use crate::session_keys as sk;
 use crate::state::AppState;
 use crate::store;
-
-const SESSION_USER_ID: &str = "user_id";
-const SESSION_EMAIL: &str = "email";
 
 #[derive(Debug, Deserialize)]
 pub struct LangQuery {
@@ -26,8 +24,8 @@ pub struct LangQuery {
 /// Extract the authenticated user id from the session, enforcing the
 /// absolute lifetime cap (§4.5). Returns `None` when unauthenticated.
 pub async fn current_user_id(session: &Session, state: &AppState) -> Option<i64> {
-    let created_at: Option<i64> = session.get("created_at").await.ok().flatten();
-    let user_id: Option<i64> = session.get(SESSION_USER_ID).await.ok().flatten();
+    let created_at: Option<i64> = session.get(sk::CREATED_AT).await.ok().flatten();
+    let user_id: Option<i64> = session.get(sk::USER_ID).await.ok().flatten();
     let user_id = user_id?;
 
     if let Some(created_ms) = created_at {
@@ -42,7 +40,7 @@ pub async fn current_user_id(session: &Session, state: &AppState) -> Option<i64>
     }
     // Sliding refresh: touching `last_seen` makes the session modified, so the
     // layer re-saves it with a fresh inactivity window.
-    let _ = session.insert("last_seen", now_ms()).await;
+    let _ = session.insert(sk::LAST_SEEN, now_ms()).await;
     Some(user_id)
 }
 
@@ -73,7 +71,7 @@ pub async fn home(
                 .flatten();
             let mut email = user.as_ref().map(|u| u.email.clone());
             if email.is_none() {
-                email = session.get(SESSION_EMAIL).await.ok().flatten();
+                email = session.get(sk::EMAIL).await.ok().flatten();
             }
             let email = email.unwrap_or_default();
             let body = format!(
@@ -100,7 +98,7 @@ pub async fn logout(
     Query(query): Query<LangQuery>,
 ) -> Response {
     let lang = Lang::resolve(query.lang.as_deref(), None);
-    let user_id: Option<i64> = session.get(SESSION_USER_ID).await.ok().flatten();
+    let user_id: Option<i64> = session.get(sk::USER_ID).await.ok().flatten();
     if let Some(user_id) = user_id {
         let subject = user_id.to_string();
         record(

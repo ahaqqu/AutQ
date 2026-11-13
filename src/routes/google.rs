@@ -25,15 +25,9 @@ use crate::audit::{
 use crate::google;
 use crate::i18n::Lang;
 use crate::routes::login;
+use crate::session_keys as sk;
 use crate::state::AppState;
 use crate::store;
-
-const KEY_CSRF: &str = "oauth_csrf";
-const KEY_NONCE: &str = "oauth_nonce";
-const KEY_VERIFIER: &str = "oauth_verifier";
-const KEY_CONTINUE: &str = "oauth_continue";
-const KEY_USER_ID: &str = "user_id";
-const KEY_EMAIL: &str = "email";
 
 #[derive(Debug, Deserialize)]
 pub struct StartQuery {
@@ -81,12 +75,21 @@ pub async fn start(
     let continue_to = login::safe_continue(query.continue_to.as_deref());
 
     let stash = async {
-        session.insert(KEY_CSRF, csrf.secret().to_owned()).await?;
-        session.insert(KEY_NONCE, nonce.secret().to_owned()).await?;
         session
-            .insert(KEY_VERIFIER, verifier.secret().to_owned())
+            .insert(sk::OAUTH_CSRF, csrf.secret().to_owned())
             .await?;
-        session.insert(KEY_CONTINUE, continue_to.clone()).await?;
+        session
+            .insert(sk::OAUTH_NONCE, nonce.secret().to_owned())
+            .await?;
+        session
+            .insert(sk::OAUTH_VERIFIER, verifier.secret().to_owned())
+            .await?;
+        session
+            .insert(sk::OAUTH_CONTINUE, continue_to.clone())
+            .await?;
+        session
+            .insert(sk::OAUTH_LANG, lang.code().to_owned())
+            .await?;
         Ok::<(), tower_sessions::session::Error>(())
     };
     if let Err(err) = stash.await {
@@ -109,7 +112,16 @@ pub async fn callback(
     session: Session,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
-    let lang = Lang::En; // refined below via session-stored continue target
+    // The UI language the user chose at `start` rides in the OAuth stash:
+    // Google's return redirect carries no `?lang=`, so this is the only
+    // carrier for matching notice redirects.
+    let lang: Lang = session
+        .get::<String>(sk::OAUTH_LANG)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|code| Lang::parse(&code))
+        .unwrap_or(Lang::En);
     match process_callback(&state, &session, &query).await {
         Ok(continue_to) => Redirect::to(continue_to.as_str()).into_response(),
         Err(CallbackError::Csrf) => {
@@ -188,7 +200,7 @@ async fn process_callback(
     let returned_state = query.state.clone().ok_or(CallbackError::Csrf)?;
 
     let expected_csrf: String = session
-        .get(KEY_CSRF)
+        .get(sk::OAUTH_CSRF)
         .await
         .map_err(|err| CallbackError::Upstream(format!("session read failed: {err}")))?
         .ok_or(CallbackError::Csrf)?;
@@ -196,15 +208,15 @@ async fn process_callback(
     if returned_state != expected_csrf {
         return Err(CallbackError::Csrf);
     }
-    let _ = session.remove::<String>(KEY_CSRF).await;
+    let _ = session.remove::<String>(sk::OAUTH_CSRF).await;
 
     let expected_nonce: String = session
-        .get(KEY_NONCE)
+        .get(sk::OAUTH_NONCE)
         .await
         .map_err(|err| CallbackError::Upstream(format!("session read failed: {err}")))?
         .ok_or(CallbackError::Csrf)?;
     let verifier: String = session
-        .get(KEY_VERIFIER)
+        .get(sk::OAUTH_VERIFIER)
         .await
         .map_err(|err| CallbackError::Upstream(format!("session read failed: {err}")))?
         .ok_or(CallbackError::Csrf)?;
@@ -265,24 +277,25 @@ async fn process_callback(
         .await
         .map_err(|err| CallbackError::Upstream(format!("session rotation failed: {err}")))?;
     let continue_to: String = session
-        .get(KEY_CONTINUE)
+        .get(sk::OAUTH_CONTINUE)
         .await
         .map_err(|err| CallbackError::Upstream(format!("session read failed: {err}")))?
         .unwrap_or_else(|| "/".to_owned());
 
-    let _ = session.remove::<String>(KEY_NONCE).await;
-    let _ = session.remove::<String>(KEY_VERIFIER).await;
-    let _ = session.remove::<String>(KEY_CONTINUE).await;
+    let _ = session.remove::<String>(sk::OAUTH_NONCE).await;
+    let _ = session.remove::<String>(sk::OAUTH_VERIFIER).await;
+    let _ = session.remove::<String>(sk::OAUTH_CONTINUE).await;
+    let _ = session.remove::<String>(sk::OAUTH_LANG).await;
     session
-        .insert(KEY_USER_ID, user.id)
+        .insert(sk::USER_ID, user.id)
         .await
         .map_err(|err| CallbackError::Upstream(format!("session write failed: {err}")))?;
     session
-        .insert(KEY_EMAIL, user.email.clone())
+        .insert(sk::EMAIL, user.email.clone())
         .await
         .map_err(|err| CallbackError::Upstream(format!("session write failed: {err}")))?;
     session
-        .insert("created_at", now_ms())
+        .insert(sk::CREATED_AT, now_ms())
         .await
         .map_err(|err| CallbackError::Upstream(format!("session write failed: {err}")))?;
 
