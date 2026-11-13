@@ -69,11 +69,14 @@ pub async fn home(
                 .await
                 .ok()
                 .flatten();
-            let mut email = user.as_ref().map(|u| u.email.clone());
-            if email.is_none() {
-                email = session.get(sk::EMAIL).await.ok().flatten();
-            }
-            let email = email.unwrap_or_default();
+            let Some(user) = user else {
+                // The identity was purged (A10 cascade) mid-session: destroy
+                // the stale session and treat the browser as logged out —
+                // never render from session-cached identity data (§4.9 item 8).
+                let _ = session.delete().await;
+                return Redirect::to(login::login_url(lang, "").as_str()).into_response();
+            };
+            let email = user.email;
             let body = format!(
                 "<h1>{title}</h1>\n<p>{intro}</p>\n\
                  <p>{as_label} <strong>{email}</strong></p>\n\

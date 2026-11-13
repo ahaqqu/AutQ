@@ -51,6 +51,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/internal/admin/clients/revoke", post(admin::revoke_client))
         .route("/internal/admin/grants", post(admin::set_grant))
+        .route("/internal/admin/subjects/purge", post(admin::purge_subject))
         .route("/token", post(token::token))
         .route(
             "/.well-known/openid-configuration",
