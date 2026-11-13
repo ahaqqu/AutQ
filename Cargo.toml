@@ -26,6 +26,7 @@ getrandom = "0.3"
 sysrng = { package = "getrandom", version = "0.4", features = ["sys_rng"] }
 rsa = "0.10"
 tower-sessions = "0.15"
+governor = "0.10"
 tower-sessions-sqlx-store = { version = "0.16", features = ["sqlite"] }
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
 jsonwebtoken = { version = "11", features = ["rust_crypto"] }

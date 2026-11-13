@@ -44,6 +44,16 @@ pub async fn test_state_keyring(
     admin_token: Option<&str>,
     pems: &[&str],
 ) -> Arc<AppState> {
+    test_state_tuned(issuer, admin_token, pems, 20).await
+}
+
+/// Constructor with explicit rate limits (hardening tests).
+pub async fn test_state_tuned(
+    issuer: &str,
+    admin_token: Option<&str>,
+    pems: &[&str],
+    token_limit_per_sec: u64,
+) -> Arc<AppState> {
     let name = format!("autq_test_{}", hex(&random_bytes(8)));
     let url = format!("sqlite://file/{name}?mode=memory&cache=shared");
     let options: SqliteConnectOptions = url.parse().unwrap();
@@ -87,6 +97,10 @@ pub async fn test_state_keyring(
         keyring: autq::oidc::keys::Keyring::from_pems(pems).unwrap(),
         admin_token: admin_token.map(str::to_owned),
         m2m_token_ttl_secs: 900,
+        rate_limit_authorize_per_sec: 20,
+        rate_limit_token_per_sec: token_limit_per_sec,
+        rate_limit_login_per_sec: 5,
+        rate_limit_jwks_per_sec: 50,
     };
     AppState::new(pool, config)
 }
