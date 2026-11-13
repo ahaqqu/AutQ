@@ -41,9 +41,10 @@ cargo build --release           # locally or in CI; ship target/release/autq
 vps-deploy autq                 # applier: swap tree → restart unit (contract)
 ```
 
-Promotion rule (A8): **staging smoke green first** — the full login flow +
-the OIDC conformance subset against the staging instance. A red smoke
-blocks promotion (§8 hard gate).
+Promotion rule (A8): **staging smoke green first** — all three gates of
+`docs/STAGING.md` (repo suite incl. the in-process conformance subset, the
+live `autq-smoke` prober, the full Playwright login flow). A red gate
+blocks promotion (§8 hard gate); there is no "promote anyway".
 
 ## Rollback (§7.2 — every step reversible)
 

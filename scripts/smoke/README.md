@@ -1,0 +1,66 @@
+# Smoke test (A8) — full login flow against staging
+
+Two layers, both green before any production promotion (§8 hard gate;
+`docs/DEPLOY.md`):
+
+1. **Protocol conformance prober** — `cargo run --bin autq-smoke -- \
+   --base-url https://autq-staging.ahaqqu.com` (optionally `--client-id
+   smoke-probe --redirect-uri …` after registering the probe RP once).
+   No browser, no identity created; 14 checks: discovery shape, JWKS
+   ETag/304, authorize bounce, exact redirect match, PKCE `plain`,
+   `state`/`nonce` requirements.
+
+2. **Full login flow** (this directory) — the complete journey:
+   redirect → Google (staging client) → callback → token → JWKS verify.
+   This script **is** the relying party: it spins a local callback
+   listener, drives a headless browser, and verifies the ID token offline
+   against the published JWKS (signature, iss/aud/nonce echo, TTL,
+   tamper-rejection).
+
+## One-time setup
+
+```sh
+cd scripts/smoke
+npm install && npx playwright install chromium
+```
+
+Register the probe RP on staging (loopback via SSH tunnel to the sealed
+admin path — `docs/STAGING.md`):
+
+```sh
+ssh -L 8081:127.0.0.1:8081 vps   # then, locally:
+curl -s localhost:8081/internal/admin/clients \
+  -H "Authorization: Bearer $(cat /path/to/staging-admin-token)" \
+  -H "content-type: application/json" \
+  -d '{"client_id":"smoke-probe","kind":"rp","redirect_uris":["http://callback.invalid/replace-me"]}'
+```
+
+The script's redirect URI is `http://127.0.0.1:<random>/callback` — update
+the probe client's redirect list to allow `http://127.0.0.1:*/callback`
+(one entry per port is fine; the port is random per run), or set a fixed
+port via `SMOKE_FIXED_PORT` support in your local copy if you prefer.
+
+## Run (the promotion gate)
+
+```sh
+export SMOKE_GOOGLE_EMAIL=staging-bot@ahaqqu.com      # DEDICATED staging account
+export SMOKE_GOOGLE_PASSWORD=…                        # never production creds (D8)
+node smoke.mjs --base-url https://autq-staging.ahaqqu.com
+cargo run --bin autq-smoke -- --base-url https://autq-staging.ahaqqu.com \
+  --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback
+```
+
+## Google-leg caveats
+
+Headless Google sign-in can trip bot detection (2FA prompts, "unusual
+activity" interstitials). Run `SMOKE_HEADED=1 node smoke.mjs …` for an
+attended run when the headless path is challenged. The staging account
+should have 2FA disabled (or use an app-password-style flow) and be
+locked to the staging Google client.
+
+## Hourly synthetic probe (§5 monitoring)
+
+`probe.sh` runs the no-login checks (discovery + JWKS + authorize bounce)
+against **production** from staging — it detects an identity outage
+*between* deploys, which the deploy-time gate cannot. Wire it to a systemd
+timer/cron on the box.

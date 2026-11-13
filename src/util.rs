@@ -60,6 +60,22 @@ pub fn hex(bytes: &[u8]) -> String {
 /// Constant-time-ish equality: compare SHA-256 digests instead of raw bytes so
 /// timing leaks nothing about *where* two secrets differ. (For hash-vs-hash
 /// comparison this is the standard no-`subtle` pattern.)
+/// Percent-encode a query-string component (RFC 3986 unreserved kept:
+/// A-Z a-z 0-9 - _ . ~). The one canonical encoder for embedding a value in
+/// a query string — duplicates of this have bitten three files already.
+pub fn percent_encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     use sha2::{Digest, Sha256};
     let ha = Sha256::digest(a);
