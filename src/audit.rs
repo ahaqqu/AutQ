@@ -8,7 +8,6 @@
 use hmac::{Hmac, Mac};
 use serde_json::Value;
 use sha2::Sha256;
-use time::OffsetDateTime;
 
 use crate::state::AppState;
 
@@ -42,12 +41,6 @@ pub fn subject_tag(key: &[u8; 32], subject: &str) -> String {
         .to_owned()
 }
 
-fn now_iso8601() -> String {
-    OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
-}
-
 /// Append one audit row. Audit failures are logged loudly but never abort the
 /// request path — a broken audit write must still leave the structured-log
 /// trace behind (§4.9 items 5 and 9).
@@ -56,7 +49,7 @@ pub async fn record(state: &AppState, event: AuditEvent<'_>) {
         .subject
         .map(|s| subject_tag(&state.config.audit_hmac_key, s));
     let detail = event.detail.as_ref().map(|v| v.to_string());
-    let ts = now_iso8601();
+    let ts = crate::util::time::now_iso8601();
     let result = sqlx::query(
         "INSERT INTO audit_log (ts, actor, action, client_id, subject_tag, ip, result, detail) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

@@ -295,10 +295,19 @@ async fn process_callback(
         .await
         .map_err(|err| CallbackError::Upstream(format!("session write failed: {err}")))?;
     session
-        .insert(sk::CREATED_AT, now_ms())
+        .insert(sk::CREATED_AT, crate::util::time::now_ms() as i64)
         .await
         .map_err(|err| CallbackError::Upstream(format!("session write failed: {err}")))?;
 
+    // Persist the rotated session NOW: `cycle_id()` leaves `session.id()`
+    // None until the layer's response-time save, which would silently skip
+    // the bind below (owner rows never written — the deletion cascade would
+    // have nothing to purge). The layer saves again on the response; the
+    // second save updates the same record.
+    session
+        .save()
+        .await
+        .map_err(|err| CallbackError::Upstream(format!("session persist failed: {err}")))?;
     if let Some(session_id) = session.id() {
         store::sessions::bind(&state.pool, &session_id.to_string(), user.id)
             .await
@@ -326,11 +335,4 @@ async fn process_callback(
 
 fn email_is_verified(claims: &openidconnect::core::CoreIdTokenClaims) -> bool {
     claims.email_verified() == Some(true)
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }

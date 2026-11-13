@@ -29,7 +29,7 @@ pub async fn current_user_id(session: &Session, state: &AppState) -> Option<i64>
     let user_id = user_id?;
 
     if let Some(created_ms) = created_at {
-        let now_ms = now_ms();
+        let now_ms = crate::util::time::now_ms();
         let absolute_ms = state.config.session_ttl_absolute_secs.saturating_mul(1000);
         if now_ms.saturating_sub(created_ms as u64) > absolute_ms {
             // Absolute cap reached: destroy regardless of recent activity.
@@ -40,15 +40,10 @@ pub async fn current_user_id(session: &Session, state: &AppState) -> Option<i64>
     }
     // Sliding refresh: touching `last_seen` makes the session modified, so the
     // layer re-saves it with a fresh inactivity window.
-    let _ = session.insert(sk::LAST_SEEN, now_ms()).await;
+    let _ = session
+        .insert(sk::LAST_SEEN, crate::util::time::now_ms())
+        .await;
     Some(user_id)
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 pub async fn home(
@@ -69,11 +64,14 @@ pub async fn home(
                 .await
                 .ok()
                 .flatten();
-            let mut email = user.as_ref().map(|u| u.email.clone());
-            if email.is_none() {
-                email = session.get(sk::EMAIL).await.ok().flatten();
-            }
-            let email = email.unwrap_or_default();
+            let Some(user) = user else {
+                // The identity was purged (A10 cascade) mid-session: destroy
+                // the stale session and treat the browser as logged out —
+                // never render from session-cached identity data (§4.9 item 8).
+                let _ = session.delete().await;
+                return Redirect::to(login::login_url(lang, "").as_str()).into_response();
+            };
+            let email = user.email;
             let body = format!(
                 "<h1>{title}</h1>\n<p>{intro}</p>\n\
                  <p>{as_label} <strong>{email}</strong></p>\n\

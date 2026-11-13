@@ -3,6 +3,7 @@
 
 pub mod clients;
 pub mod codes;
+pub mod deletions;
 pub mod grants;
 pub mod oidc_keys;
 pub mod sessions;

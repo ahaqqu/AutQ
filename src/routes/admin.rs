@@ -1,5 +1,6 @@
 //! Sealed admin surface (§4.6): client registration, listing, revocation,
-//! and the per-app grant kill switch.
+//! and the per-app grant kill switch. The shared sealing discipline lives in
+//! `admin_guard`; the identity-purge op in `admin_purge` (A10).
 //!
 //! Sealing discipline (DokumenQ `/v1/internal/admin/*` pattern):
 //! - disabled entirely unless `AUTQ_ADMIN_TOKEN_FILE` is configured (fail
@@ -13,86 +14,18 @@
 //! This path is additionally excluded from public exposure by the nginx site
 //! (A7): it is never proxied publicly.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::{Extension, Json};
+use axum::Json;
 use serde::Deserialize;
 
-use crate::audit::{record, AuditEvent, ACTOR_SYSTEM, RESULT_DENIED, RESULT_OK};
+use super::admin_guard::{guard, PeerInfo};
+use crate::audit::{record, AuditEvent, ACTOR_SYSTEM, RESULT_OK};
 use crate::state::AppState;
 use crate::store;
-use crate::util::ct_eq;
-
-/// Guard: shut when unconfigured; constant-time token compare; loopback peer
-/// check when the socket peer is known (behind nginx on the VPS the peer is
-/// nginx itself on 127.0.0.1 — a non-loopback peer is reaching the sealed
-/// path directly); and the call must not carry forwarded-client headers.
-/// Returns the response to send when denied (None = allowed).
-async fn guard(
-    state: &AppState,
-    headers: &HeaderMap,
-    peer: Option<ConnectInfo<SocketAddr>>,
-) -> Option<Response> {
-    let Some(expected) = state.config.admin_token.as_ref() else {
-        // Unconfigured = shut; do not even reveal that a surface exists.
-        return Some(
-            (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({
-                    "error": "not_found"
-                })),
-            )
-                .into_response(),
-        );
-    };
-    let provided = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
-    if provided.is_empty() || !ct_eq(expected.as_bytes(), provided.as_bytes()) {
-        denied_audit(state, "admin.access", "bad_token").await;
-        return Some(
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "unauthorized" })),
-            )
-                .into_response(),
-        );
-    }
-    // The socket peer must be loopback. ConnectInfo is absent for in-process
-    // oneshot calls (tests), which are loopback by construction.
-    if let Some(ConnectInfo(addr)) = peer {
-        if !addr.ip().is_loopback() {
-            denied_audit(state, "admin.access", "not_loopback").await;
-            return Some(forbidden().into_response());
-        }
-    }
-    // Forwarded-client headers mean a proxy relayed this call with client
-    // context — admin traffic is never proxied with it (inner layer check;
-    // nginx allow/deny is the outer one).
-    if headers.get("x-forwarded-for").is_some() || headers.get("x-real-ip").is_some() {
-        denied_audit(state, "admin.access", "forwarded_ip").await;
-        return Some(forbidden().into_response());
-    }
-    None
-}
-
-fn forbidden() -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(serde_json::json!({ "error": "forbidden", "reason": "not_loopback" })),
-    )
-        .into_response()
-}
-
-/// The admin peer extractor: ConnectInfo rides in request extensions
-/// (`into_make_service_with_connect_info` in production); absent → None.
-type PeerInfo = Option<Extension<ConnectInfo<SocketAddr>>>;
 
 #[derive(Deserialize)]
 pub struct RegisterClient {
@@ -129,7 +62,7 @@ pub struct RevokeClient {
     pub client_id: String,
 }
 
-fn admin_error(status: StatusCode, message: &str) -> Response {
+pub(super) fn admin_error(status: StatusCode, message: &str) -> Response {
     (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
@@ -334,21 +267,4 @@ pub async fn set_grant(
         })),
     )
         .into_response()
-}
-
-/// Audit a denied admin attempt (§4.9 item 5: failed validations are logged).
-async fn denied_audit(state: &AppState, action: &str, reason: &str) {
-    record(
-        state,
-        AuditEvent {
-            actor: ACTOR_SYSTEM,
-            action,
-            client_id: None,
-            subject: None,
-            ip: None,
-            result: RESULT_DENIED,
-            detail: Some(serde_json::json!({ "reason": reason })),
-        },
-    )
-    .await;
 }

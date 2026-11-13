@@ -1,6 +1,8 @@
 //! Router assembly: routes + session layer (tower-sessions) + tracing.
 
 pub mod admin;
+pub mod admin_guard;
+pub mod admin_purge;
 pub mod admin_validate;
 pub mod authorize;
 pub mod discovery;
@@ -51,6 +53,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/internal/admin/clients/revoke", post(admin::revoke_client))
         .route("/internal/admin/grants", post(admin::set_grant))
+        .route(
+            "/internal/admin/subjects/purge",
+            post(admin_purge::purge_subject),
+        )
         .route("/token", post(token::token))
         .route(
             "/.well-known/openid-configuration",
@@ -88,8 +94,8 @@ pub fn spawn_session_expiry_task(store: SqliteStore) {
 }
 
 /// Run the hourly DB-hygiene sweeper: expired authorization codes are dead
-/// weight (T1: 60-second TTL) and must not accumulate (§4.8). Extended on
-/// A10 with tombstone sweeping.
+/// weight (T1: 60-second TTL) and must not accumulate (§4.8); expired
+/// tombstones are dropped once their retention window elapses (§9.11, A10).
 pub fn spawn_db_sweeper(pool: sqlx::SqlitePool) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(3600));
@@ -99,6 +105,10 @@ pub fn spawn_db_sweeper(pool: sqlx::SqlitePool) {
             match crate::store::codes::delete_expired(&pool).await {
                 Ok(deleted) => tracing::info!(deleted, "expired auth_code sweep complete"),
                 Err(err) => tracing::error!(error = %err, "expired auth_code sweep failed"),
+            }
+            match crate::store::deletions::sweep_expired_tombstones(&pool).await {
+                Ok(deleted) => tracing::info!(deleted, "tombstone retention sweep complete"),
+                Err(err) => tracing::error!(error = %err, "tombstone retention sweep failed"),
             }
         }
     });
