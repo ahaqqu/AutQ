@@ -310,7 +310,7 @@ async fn revocation_disables_the_client_everywhere() {
                         "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&\
                          scope=openid&state=state-value-0000001&nonce=nonce-value-0000001&\
                          code_challenge={challenge}&code_challenge_method=S256",
-                        autq::routes::authorize::encode_qs(RP_REDIRECT),
+                        autq::util::percent_encode_component(RP_REDIRECT),
                     ))
                     .header(header::COOKIE, cookie_header(&jar))
                     .body(Body::empty())
@@ -395,7 +395,7 @@ async fn grant_kill_switch_blocks_authorize_for_one_subject() {
                     "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&\
                      scope=openid&state=state-value-0000001&nonce=nonce-value-0000001&\
                      code_challenge={challenge}&code_challenge_method=S256",
-                    autq::routes::authorize::encode_qs(RP_REDIRECT),
+                    autq::util::percent_encode_component(RP_REDIRECT),
                 ))
                 .header(header::COOKIE, cookie_header(&jar))
                 .body(Body::empty())

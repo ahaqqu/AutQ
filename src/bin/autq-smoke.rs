@@ -212,8 +212,8 @@ async fn run(args: Args) {
     ));
     let valid_params = format!(
         "response_type=code&client_id={}&redirect_uri={}&scope=openid&state=smoke-state-0000001&nonce=smoke-nonce-000001&code_challenge={challenge}&code_challenge_method=S256",
-        enc("smoke-probe"),
-        enc("https://smoke.invalid/callback"),
+        autq::util::percent_encode_component("smoke-probe"),
+        autq::util::percent_encode_component("https://smoke.invalid/callback"),
     );
     let bounce = client
         .get(format!("{base}/authorize?{valid_params}"))
@@ -253,7 +253,7 @@ async fn run(args: Args) {
     let unknown = client
         .get(format!(
             "{base}/authorize?response_type=code&client_id=ghost&redirect_uri={}&scope=openid",
-            enc("https://x.invalid/cb")
+            autq::util::percent_encode_component("https://x.invalid/cb")
         ))
         .send()
         .await;
@@ -296,16 +296,16 @@ async fn run(args: Args) {
         let p = |extra: &str| {
             format!(
                 "response_type=code&client_id={}&redirect_uri={}&scope=openid{}",
-                enc(client_id),
-                enc(redirect_uri),
+                autq::util::percent_encode_component(client_id),
+                autq::util::percent_encode_component(redirect_uri),
                 extra
             )
         };
         // Exact redirect match (§4.9 item 2): prefix must be refused as 400.
         let evil = format!(
             "response_type=code&client_id={}&redirect_uri={}&scope=openid",
-            enc(client_id),
-            enc(&format!("{redirect_uri}.evil"))
+            autq::util::percent_encode_component(client_id),
+            autq::util::percent_encode_component(&format!("{redirect_uri}.evil"))
         );
         let resp = client.get(format!("{base}/authorize?{evil}")).send().await;
         if let Ok(resp) = resp {
@@ -354,19 +354,6 @@ fn finish(checks: &[Check]) -> ! {
     println!("---");
     println!("{} checks, {failed} failed", checks.len());
     std::process::exit(if failed == 0 { 0 } else { 1 });
-}
-
-fn enc(value: &str) -> String {
-    let mut out = String::new();
-    for b in value.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 fn b64url(data: &[u8]) -> String {

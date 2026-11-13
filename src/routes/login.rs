@@ -75,7 +75,7 @@ pub async fn login_page(
     let start_url = format!(
         "/login/google?lang={}&continue={}",
         lang.code(),
-        urlencoding_of(&continue_to)
+        crate::util::percent_encode_component(&continue_to)
     );
     let body = format!(
         "<h1>{title}</h1>\n<p>{subtitle}</p>\n{notice}\n\
@@ -86,27 +86,4 @@ pub async fn login_page(
         start_url = start_url,
     );
     pages::document(lang, strings.login_title, &body)
-}
-
-/// Minimal percent-encoding for the few characters that can appear in a
-/// relative continue path (query strings).
-fn urlencoding_of(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for b in path.bytes() {
-        match b {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'/'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~'
-            | b'='
-            | b'&'
-            | b'?' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }

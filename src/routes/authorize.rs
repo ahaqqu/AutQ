@@ -23,6 +23,7 @@ use crate::oidc::pkce;
 use crate::routes::home;
 use crate::state::AppState;
 use crate::store;
+use crate::util::percent_encode_component;
 
 pub async fn authorize(
     State(state): State<Arc<AppState>>,
@@ -59,7 +60,7 @@ pub async fn authorize(
         Redirect::to(
             format!(
                 "{redirect_uri}{sep}error={code}&error_description={}",
-                encode_qs(description)
+                percent_encode_component(description)
             )
             .as_str(),
         )
@@ -207,9 +208,9 @@ pub async fn authorize(
     Redirect::to(
         format!(
             "{redirect_uri}{sep}code={}&state={}&iss={}",
-            encode_qs(&raw_code),
-            encode_qs(&rp_state),
-            encode_qs(&state.config.public_url),
+            percent_encode_component(&raw_code),
+            percent_encode_component(&rp_state),
+            percent_encode_component(&state.config.public_url),
         )
         .as_str(),
     )
@@ -222,7 +223,7 @@ fn login_continue_target(raw_query: Option<&str>, lang: Option<&str>) -> String 
         Some(q) if !q.is_empty() => format!("/authorize?{q}"),
         _ => "/authorize".to_owned(),
     };
-    let encoded = encode_qs(&continue_path);
+    let encoded = percent_encode_component(&continue_path);
     match lang {
         Some(code) => format!("/login?continue={encoded}&lang={code}"),
         None => format!("/login?continue={encoded}"),
@@ -244,18 +245,4 @@ fn server_error(message: &str) -> Response {
         axum::Json(serde_json::json!({ "error": "server_error", "message": message })),
     )
         .into_response()
-}
-
-/// Percent-encode a query-string VALUE (RFC 3986 unreserved kept).
-pub fn encode_qs(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for b in value.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }

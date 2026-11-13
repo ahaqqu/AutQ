@@ -100,7 +100,7 @@ async fn rotation_overlap_serves_both_kids_and_signs_with_newest() {
                     "/authorize?response_type=code&client_id=bayiq&redirect_uri={}&\
                      scope=openid&state=state-value-0000001&nonce=nonce-value-0000001&\
                      code_challenge={challenge}&code_challenge_method=S256",
-                    autq::routes::authorize::encode_qs("https://bayiq.test/auth/callback"),
+                    autq::util::percent_encode_component("https://bayiq.test/auth/callback"),
                 ))
                 .header(header::COOKIE, cookie_header(&jar))
                 .body(Body::empty())
@@ -120,7 +120,7 @@ async fn rotation_overlap_serves_both_kids_and_signs_with_newest() {
     };
     let body = format!(
         "grant_type=authorization_code&code={code}&redirect_uri={}&client_id=bayiq&code_verifier={verifier}",
-        autq::routes::authorize::encode_qs("https://bayiq.test/auth/callback"),
+        autq::util::percent_encode_component("https://bayiq.test/auth/callback"),
     );
     let token_response = app
         .clone()

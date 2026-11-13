@@ -35,7 +35,7 @@ fn authorize_url(challenge: &str, state: &str, nonce: &str, redirect: &str) -> S
         "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&\
          scope=openid%20email%20profile&state={state}&nonce={nonce}&\
          code_challenge={challenge}&code_challenge_method=S256",
-        autq::routes::authorize::encode_qs(redirect),
+        autq::util::percent_encode_component(redirect),
     )
 }
 
@@ -46,8 +46,8 @@ async fn exchange_code(
 ) -> (StatusCode, serde_json::Value) {
     let body = format!(
         "grant_type=authorization_code&code={}&redirect_uri={}&client_id={RP_CLIENT}&code_verifier={verifier}",
-        autq::routes::authorize::encode_qs(code),
-        autq::routes::authorize::encode_qs(RP_REDIRECT),
+        autq::util::percent_encode_component(code),
+        autq::util::percent_encode_component(RP_REDIRECT),
     );
     let response = app
         .clone()
@@ -325,7 +325,7 @@ async fn protocol_violations_redirect_with_error() {
     // Missing state (T2: state must be present and bound by the RP).
     let (status, loc) = run(format!(
         "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&scope=openid&nonce=n-0000000000001&code_challenge={challenge}&code_challenge_method=S256",
-        autq::routes::authorize::encode_qs(RP_REDIRECT)
+        autq::util::percent_encode_component(RP_REDIRECT)
     )).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let loc = loc.unwrap();
@@ -338,7 +338,7 @@ async fn protocol_violations_redirect_with_error() {
     // Missing nonce (D6).
     let (status, loc) = run(format!(
         "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&scope=openid&state=s-000000000000001&code_challenge={challenge}&code_challenge_method=S256",
-        autq::routes::authorize::encode_qs(RP_REDIRECT)
+        autq::util::percent_encode_component(RP_REDIRECT)
     )).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert!(loc.unwrap().contains("error=invalid_request"));
@@ -346,7 +346,7 @@ async fn protocol_violations_redirect_with_error() {
     // PKCE `plain` rejected (T1): method=plain is not S256.
     let (status, loc) = run(format!(
         "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&scope=openid&state=s-000000000000001&nonce=n-0000000000001&code_challenge=plainchallenge000000000000000000000000&code_challenge_method=plain",
-        autq::routes::authorize::encode_qs(RP_REDIRECT)
+        autq::util::percent_encode_component(RP_REDIRECT)
     )).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert!(loc.unwrap().contains("error=invalid_request"));
@@ -354,7 +354,7 @@ async fn protocol_violations_redirect_with_error() {
     // No challenge at all.
     let (status, loc) = run(format!(
         "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&scope=openid&state=s-000000000000001&nonce=n-0000000000001",
-        autq::routes::authorize::encode_qs(RP_REDIRECT)
+        autq::util::percent_encode_component(RP_REDIRECT)
     )).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert!(loc.unwrap().contains("error=invalid_request"));
@@ -362,7 +362,7 @@ async fn protocol_violations_redirect_with_error() {
     // Non-openid scope rejected.
     let (status, loc) = run(format!(
         "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&scope=email&state=s-000000000000001&nonce=n-0000000000001&code_challenge={challenge}&code_challenge_method=S256",
-        autq::routes::authorize::encode_qs(RP_REDIRECT)
+        autq::util::percent_encode_component(RP_REDIRECT)
     )).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert!(loc.unwrap().contains("error=invalid_scope"));
