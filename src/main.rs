@@ -69,8 +69,13 @@ async fn serve(cfg: config::Config) -> Result<(), AppError> {
     sqlx::migrate!("./migrations").run(&pool).await?;
     tracing::info!(migrations_applied = true, db = %cfg.db_url, "database ready");
 
+    // tower-sessions' SQLite store table (the store's own migration).
+    let session_store = tower_sessions_sqlx_store::SqliteStore::new(pool.clone());
+    session_store.migrate().await.map_err(AppError::internal)?;
+
     let app_state = state::AppState::new(pool, cfg.clone());
     let router = routes::build_router(app_state.clone());
+    routes::spawn_session_expiry_task(session_store);
 
     // Startup is itself an audited event: the trail must exist from boot
     // (§4.9 item 5).
@@ -91,9 +96,12 @@ async fn serve(cfg: config::Config) -> Result<(), AppError> {
     let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
     tracing::info!(listen = %cfg.listen, public_url = %cfg.public_url, "autq listening");
 
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
 
     audit::record(
         &app_state,

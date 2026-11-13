@@ -2,16 +2,18 @@
 //!
 //! The seam the architecture doc names (§3): the whole axum router driven via
 //! `tower::ServiceExt::oneshot`, against a real SQLite database in shared-cache
-//! memory — no HTTP server, no mocks below the Google upstream boundary.
-//!
-//! Keys here are synthetic fixtures (§4.9 item 7); nothing real enters tests.
+//! memory — no HTTP server below the Google upstream boundary (mocked in
+//! `mock_google`). Keys here are synthetic fixtures (§4.9 item 7).
 
 #![allow(dead_code)]
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
 
+pub mod mock_google;
+
 use std::sync::Arc;
 
+use axum::http::{header, HeaderValue};
 use axum::Router;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
@@ -20,6 +22,12 @@ use autq::state::AppState;
 
 /// Build an app state over an isolated in-memory SQLite database.
 pub async fn test_state() -> Arc<AppState> {
+    test_state_with_google(String::new()).await
+}
+
+/// Like [`test_state`], but with Google sign-in pointed at `issuer`
+/// (a mock upstream). Empty issuer ⇒ Google sign-in unconfigured.
+pub async fn test_state_with_google(issuer: String) -> Arc<AppState> {
     let name = format!("autq_test_{}", hex(&random_bytes(8)));
     let url = format!("sqlite://file/{name}?mode=memory&cache=shared");
     let options: SqliteConnectOptions = url.parse().unwrap();
@@ -36,19 +44,51 @@ pub async fn test_state() -> Arc<AppState> {
         .unwrap();
 
     sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    // tower-sessions store table (same migration main() performs).
+    tower_sessions_sqlx_store::SqliteStore::new(pool.clone())
+        .migrate()
+        .await
+        .unwrap();
 
+    let google_configured = !issuer.is_empty();
     let config = Config {
         listen: "127.0.0.1:0".parse().unwrap(),
         public_url: "https://autq.test".to_owned(),
         db_url: url,
         environment: Environment::Dev,
         audit_hmac_key: random_bytes(32).try_into().unwrap(),
+        google_issuer: if google_configured {
+            issuer
+        } else {
+            "https://accounts.google.com".to_owned()
+        },
+        google_client_id: google_configured.then(|| "mock-google-client-id".to_owned()),
+        google_client_secret: google_configured.then(|| "mock-google-client-secret".to_owned()),
+        session_ttl_sliding_secs: 7 * 24 * 3600,
+        session_ttl_absolute_secs: 30 * 24 * 3600,
+        session_cookie_name: "autq_session".to_owned(),
+        session_cookie_secure: false,
     };
     AppState::new(pool, config)
 }
 
 pub fn test_router(state: Arc<AppState>) -> Router {
     autq::routes::build_router(state)
+}
+
+/// Install a panic-safe stderr tracing subscriber once per test process so
+/// RUST_LOG works in integration tests.
+pub fn tracing_init() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        use tracing_subscriber::EnvFilter;
+        let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("error"));
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .with_target(false)
+            .init();
+    });
 }
 
 pub fn random_bytes(len: usize) -> Vec<u8> {
@@ -67,4 +107,49 @@ pub async fn body_string(body: axum::body::Body) -> String {
         .unwrap()
         .to_bytes();
     String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// Extract `name=value` pairs from `Set-Cookie` headers into a jar
+/// (test-only cookie handling; browsers do this properly).
+pub fn capture_cookies(
+    response: &axum::http::Response<axum::body::Body>,
+    jar: &mut Vec<(String, String)>,
+) {
+    for value in response.headers().get_all(header::SET_COOKIE) {
+        let Ok(text) = value.to_str() else { continue };
+        let Some(mut pair) = text.split(';').next().map(str::to_owned) else {
+            continue;
+        };
+        if pair.ends_with('=') {
+            // removal cookie: drop the entry
+            pair.pop();
+            let name = pair.clone();
+            jar.retain(|(n, _)| n != &name);
+            continue;
+        }
+        if let Some((name, val)) = pair.split_once('=') {
+            jar.retain(|(n, _)| n != name);
+            jar.push((name.to_owned(), val.to_owned()));
+        }
+    }
+}
+
+pub fn cookie_header(jar: &[(String, String)]) -> HeaderValue {
+    let joined = jar
+        .iter()
+        .map(|(n, v)| format!("{n}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    HeaderValue::from_str(&joined).unwrap()
+}
+
+pub fn query_param(url: &str, name: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if k == name {
+            return Some(v.to_owned());
+        }
+    }
+    None
 }

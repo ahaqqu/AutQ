@@ -13,6 +13,7 @@ use time::OffsetDateTime;
 use crate::state::AppState;
 
 pub const ACTOR_SYSTEM: &str = "system";
+pub const ACTOR_USER: &str = "user";
 pub const RESULT_OK: &str = "ok";
 pub const RESULT_DENIED: &str = "denied";
 pub const RESULT_ERROR: &str = "error";
