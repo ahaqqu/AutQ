@@ -26,7 +26,7 @@ fn keygen_produces_a_working_signing_key() {
     assert!(key.public_jwk().is_supported());
 
     // Sign + verify roundtrip through the public JWK only.
-    let (token, exp) = autq::oidc::token::mint_id_token(
+    let (token, ttl) = autq::oidc::token::mint_id_token(
         &key,
         autq::oidc::token::MintParams {
             issuer: "https://autq.test",
@@ -56,7 +56,8 @@ fn keygen_produces_a_working_signing_key() {
     )
     .unwrap()
     .claims;
-    assert_eq!(claims["exp"], exp);
+    // exp claim = iat + the TTL (the value served as `expires_in`).
+    assert_eq!(claims["exp"], claims["iat"].as_u64().unwrap() + ttl);
     let _ = support::hex(&[0u8]); // touch helper to silence dead-code in some builds
 }
 
