@@ -60,6 +60,11 @@ pub struct Client {
     /// stability; nothing branches on it.
     pub pkce_required: bool,
     pub revoked: bool,
+    /// SHA-256 hex of the service secret — internal use only (auth compare);
+    /// this struct is never serialized to a response.
+    pub secret_hash: Option<String>,
+    /// Registered public JWK for private_key_jwt (A6, D14) — internal only.
+    pub public_jwk: Option<String>,
 }
 
 impl Client {
@@ -98,8 +103,8 @@ pub async fn insert(pool: &SqlitePool, client: &NewClient) -> AppResult<()> {
 }
 
 pub async fn find(pool: &SqlitePool, client_id: &str) -> AppResult<Option<Client>> {
-    let row = sqlx::query_as::<_, (String, String, String, String, String, i64, i64, Option<String>)>(
-        "SELECT client_id, kind, redirect_uris, scopes, audiences, skip_consent, pkce_required, revoked_at \
+    let row = sqlx::query_as::<_, (String, String, String, String, String, i64, i64, Option<String>, Option<String>, Option<String>)>(
+        "SELECT client_id, kind, redirect_uris, scopes, audiences, skip_consent, pkce_required, revoked_at, secret_hash, public_jwk \
          FROM clients WHERE client_id = ?",
     )
     .bind(client_id)
@@ -114,6 +119,8 @@ pub async fn find(pool: &SqlitePool, client_id: &str) -> AppResult<Option<Client
         skip_consent,
         pkce_required,
         revoked_at,
+        secret_hash,
+        public_jwk,
     )) = row
     else {
         return Ok(None);
@@ -132,6 +139,8 @@ pub async fn find(pool: &SqlitePool, client_id: &str) -> AppResult<Option<Client
         skip_consent: skip_consent != 0,
         pkce_required: pkce_required != 0,
         revoked: revoked_at.is_some(),
+        secret_hash,
+        public_jwk,
     }))
 }
 

@@ -19,6 +19,8 @@ const DEFAULT_SESSION_TTL_SLIDING_SECS: u64 = 7 * 24 * 3600;
 /// Absolute lifetime cap — sliding-only refresh would let a session never
 /// expire, which is not what "revocable" means (§4.5).
 const DEFAULT_SESSION_TTL_ABSOLUTE_SECS: u64 = 30 * 24 * 3600;
+/// m2m access-token TTL (§4.4: ≤ 15 min, hard-capped).
+const DEFAULT_M2M_TOKEN_TTL_SECS: u64 = 900;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Environment {
@@ -82,6 +84,8 @@ pub struct Config {
     /// Admin bearer token for the sealed `/internal/admin` surface (§4.6).
     /// Unset ⇒ the admin surface is shut entirely (fail closed).
     pub admin_token: Option<String>,
+    /// m2m access-token TTL (§4.4: hard cap 900 s / 15 min).
+    pub m2m_token_ttl_secs: u64,
 }
 
 impl Config {
@@ -187,6 +191,17 @@ impl Config {
             }
         };
 
+        let m2m_token_ttl_secs = env_parsed(
+            "AUTQ_M2M_TOKEN_TTL_SECS",
+            &DEFAULT_M2M_TOKEN_TTL_SECS.to_string(),
+        )?;
+        if m2m_token_ttl_secs > crate::oidc::token::M2M_TOKEN_TTL_CAP_SECS {
+            return Err(AppError::Config(format!(
+                "AUTQ_M2M_TOKEN_TTL_SECS exceeds the hard cap of {} s (§4.4)",
+                crate::oidc::token::M2M_TOKEN_TTL_CAP_SECS
+            )));
+        }
+
         let admin_token = match env_path("AUTQ_ADMIN_TOKEN_FILE") {
             Some(path) => Some(read_secret_file(&path)?),
             None => None,
@@ -207,6 +222,7 @@ impl Config {
             session_cookie_secure,
             keyring,
             admin_token,
+            m2m_token_ttl_secs,
         })
     }
 }
