@@ -68,3 +68,20 @@ pub fn spawn_session_expiry_task(store: SqliteStore) {
         }
     });
 }
+
+/// Run the hourly DB-hygiene sweeper: expired authorization codes are dead
+/// weight (T1: 60-second TTL) and must not accumulate (§4.8). Extended on
+/// A10 with tombstone sweeping.
+pub fn spawn_db_sweeper(pool: sqlx::SqlitePool) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(3600));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            match crate::store::codes::delete_expired(&pool).await {
+                Ok(deleted) => tracing::info!(deleted, "expired auth_code sweep complete"),
+                Err(err) => tracing::error!(error = %err, "expired auth_code sweep failed"),
+            }
+        }
+    });
+}

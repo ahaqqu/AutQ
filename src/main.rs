@@ -73,9 +73,10 @@ async fn serve(cfg: config::Config) -> Result<(), AppError> {
     let session_store = tower_sessions_sqlx_store::SqliteStore::new(pool.clone());
     session_store.migrate().await.map_err(AppError::internal)?;
 
-    let app_state = state::AppState::new(pool, cfg.clone());
+    let app_state = state::AppState::new(pool.clone(), cfg.clone());
     let router = routes::build_router(app_state.clone());
     routes::spawn_session_expiry_task(session_store);
+    routes::spawn_db_sweeper(pool);
 
     // Startup is itself an audited event: the trail must exist from boot
     // (§4.9 item 5).

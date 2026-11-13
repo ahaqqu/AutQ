@@ -128,6 +128,16 @@ pub async fn authorize(
     // Issue the authorization code.
     let (raw_code, code_hash) = store::codes::generate();
     let now = crate::oidc::token::now_unix() as i64;
+    // auth_time (OIDC Core §2): when the upstream authentication actually
+    // happened — the SSO session's creation time, not the code-mint time.
+    // Fall back to now when the session predates the marker.
+    let auth_time: i64 = session
+        .get::<i64>(crate::session_keys::CREATED_AT)
+        .await
+        .ok()
+        .flatten()
+        .map(|ms| ms.max(0) / 1000)
+        .unwrap_or(now);
     let new_code = store::codes::NewAuthCode {
         code_hash,
         client_id: client.client_id.clone(),
@@ -136,10 +146,11 @@ pub async fn authorize(
         subject: user.sub.clone(),
         scope: granted.join(" "),
         nonce: Some(nonce),
+        auth_time,
     };
     if let Err(err) = store::codes::insert(&state.pool, &new_code, now).await {
         tracing::error!(error = %err, "cannot persist authorization code");
-        return bad_request("internal error");
+        return server_error("internal error");
     }
 
     record(
@@ -187,6 +198,15 @@ fn bad_request(message: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
         axum::Json(serde_json::json!({ "error": "invalid_request", "message": message })),
+    )
+        .into_response()
+}
+
+/// Server-side failure (our fault, not the RP's): 500 with `server_error`.
+fn server_error(message: &str) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        axum::Json(serde_json::json!({ "error": "server_error", "message": message })),
     )
         .into_response()
 }

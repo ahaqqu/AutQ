@@ -188,7 +188,7 @@ async fn consume_and_issue(
             name: user.name.as_deref(),
             picture: user.picture.as_deref(),
             nonce: code.nonce.as_deref(),
-            auth_time: token::now_unix(),
+            auth_time: code.auth_time.max(0) as u64,
         },
     )?;
     Ok(Some((id_token, exp)))

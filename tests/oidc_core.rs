@@ -492,6 +492,7 @@ async fn expired_code_rejected() {
             subject: "01AAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
             scope: "openid".to_owned(),
             nonce: Some("n".to_owned()),
+            auth_time: old,
         },
         old,
     )
@@ -503,6 +504,63 @@ async fn expired_code_rejected() {
     assert_eq!(json["error"], "invalid_grant");
 
     mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn auth_code_sweep_deletes_only_expired_codes() {
+    support::tracing_init();
+    let state = test_state_with_google(String::new()).await;
+
+    let now = autq::oidc::token::now_unix() as i64;
+    let (expired_raw, expired_hash) = autq::store::codes::generate();
+    autq::store::codes::insert(
+        &state.pool,
+        &autq::store::codes::NewAuthCode {
+            code_hash: expired_hash.clone(),
+            client_id: RP_CLIENT.to_owned(),
+            redirect_uri: RP_REDIRECT.to_owned(),
+            pkce_challenge: challenge_for(RP_VERIFIER),
+            subject: "01AAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+            scope: "openid".to_owned(),
+            nonce: None,
+            auth_time: now,
+        },
+        now - 3600,
+    )
+    .await
+    .unwrap();
+    let (_live_raw, live_hash) = autq::store::codes::generate();
+    autq::store::codes::insert(
+        &state.pool,
+        &autq::store::codes::NewAuthCode {
+            code_hash: live_hash.clone(),
+            client_id: RP_CLIENT.to_owned(),
+            redirect_uri: RP_REDIRECT.to_owned(),
+            pkce_challenge: challenge_for(RP_VERIFIER),
+            subject: "01AAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+            scope: "openid".to_owned(),
+            nonce: None,
+            auth_time: now,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    let deleted = autq::store::codes::delete_expired(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    let _ = expired_raw;
+    // The expired code is gone; the live one survives the sweep.
+    assert!(autq::store::codes::find(&state.pool, &expired_hash)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(autq::store::codes::find(&state.pool, &live_hash)
+        .await
+        .unwrap()
+        .is_some());
 }
 
 #[tokio::test]

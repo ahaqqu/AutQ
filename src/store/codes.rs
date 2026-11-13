@@ -17,6 +17,9 @@ pub struct NewAuthCode {
     pub subject: String,
     pub scope: String,
     pub nonce: Option<String>,
+    /// When the upstream authentication happened (epoch secs) — the session
+    /// creation time, not the code-mint time (OIDC Core §2).
+    pub auth_time: i64,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -29,6 +32,7 @@ pub struct AuthCode {
     pub nonce: Option<String>,
     pub expires_at: i64,
     pub consumed: i64,
+    pub auth_time: i64,
 }
 
 pub async fn insert(pool: &SqlitePool, code: &NewAuthCode, now_unix: i64) -> AppResult<()> {
@@ -37,8 +41,8 @@ pub async fn insert(pool: &SqlitePool, code: &NewAuthCode, now_unix: i64) -> App
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned());
     sqlx::query(
         "INSERT INTO auth_codes \
-         (code_hash, client_id, redirect_uri, pkce_challenge, subject, scope, nonce, expires_at, consumed, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+         (code_hash, client_id, redirect_uri, pkce_challenge, subject, scope, nonce, expires_at, consumed, created_at, auth_time) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
     )
     .bind(&code.code_hash)
     .bind(&code.client_id)
@@ -49,6 +53,7 @@ pub async fn insert(pool: &SqlitePool, code: &NewAuthCode, now_unix: i64) -> App
     .bind(&code.nonce)
     .bind(now_unix + CODE_TTL_SECS)
     .bind(now)
+    .bind(code.auth_time)
     .execute(pool)
     .await?;
     Ok(())
@@ -56,13 +61,24 @@ pub async fn insert(pool: &SqlitePool, code: &NewAuthCode, now_unix: i64) -> App
 
 pub async fn find(pool: &SqlitePool, code_hash: &str) -> AppResult<Option<AuthCode>> {
     let row = sqlx::query_as::<_, AuthCode>(
-        "SELECT client_id, redirect_uri, pkce_challenge, subject, scope, nonce, expires_at, consumed \
+        "SELECT client_id, redirect_uri, pkce_challenge, subject, scope, nonce, expires_at, consumed, auth_time \
          FROM auth_codes WHERE code_hash = ?",
     )
     .bind(code_hash)
     .fetch_optional(pool)
     .await?;
     Ok(row)
+}
+
+/// Hourly sweeper support (§4.8): expired codes are dead weight (T1: the TTL
+/// is 60 seconds) — delete them so the table does not grow unbounded.
+pub async fn delete_expired(pool: &SqlitePool) -> AppResult<u64> {
+    let now = crate::oidc::token::now_unix() as i64;
+    let result = sqlx::query("DELETE FROM auth_codes WHERE expires_at < ?")
+        .bind(now)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
 }
 
 /// Consume-and-issue discipline (§4.9 item 13): flip `consumed` inside the
