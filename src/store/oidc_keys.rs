@@ -7,7 +7,6 @@
 //! publication order across restarts.
 
 use sqlx::SqlitePool;
-use time::OffsetDateTime;
 
 use crate::error::AppResult;
 use crate::oidc::keys::SigningKey;
@@ -25,15 +24,9 @@ pub enum KeyEventKind {
     Retired,
 }
 
-fn now_iso8601() -> String {
-    OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
-}
-
 /// Register current keys, retire missing ones. Returns the audit events.
 pub async fn sync(pool: &SqlitePool, keys: &[SigningKey]) -> AppResult<Vec<KeyEvent>> {
-    let now = now_iso8601();
+    let now = crate::util::time::now_iso8601();
     let mut events = Vec::new();
 
     for key in keys {

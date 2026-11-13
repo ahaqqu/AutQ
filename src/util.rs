@@ -60,6 +60,8 @@ pub fn hex(bytes: &[u8]) -> String {
 /// Constant-time-ish equality: compare SHA-256 digests instead of raw bytes so
 /// timing leaks nothing about *where* two secrets differ. (For hash-vs-hash
 /// comparison this is the standard no-`subtle` pattern.)
+pub mod time;
+
 /// Percent-encode a query-string component (RFC 3986 unreserved kept:
 /// A-Z a-z 0-9 - _ . ~). The one canonical encoder for embedding a value in
 /// a query string — duplicates of this have bitten three files already.

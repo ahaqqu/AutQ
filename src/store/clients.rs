@@ -4,7 +4,6 @@
 
 use serde::Serialize;
 use sqlx::SqlitePool;
-use time::OffsetDateTime;
 
 use crate::error::AppResult;
 
@@ -74,12 +73,6 @@ impl Client {
     }
 }
 
-fn now_iso8601() -> String {
-    OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
-}
-
 pub async fn insert(pool: &SqlitePool, client: &NewClient) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO clients \
@@ -92,7 +85,7 @@ pub async fn insert(pool: &SqlitePool, client: &NewClient) -> AppResult<()> {
     .bind(serde_json::to_string(&client.scopes).map_err(crate::error::AppError::internal)?)
     .bind(client.skip_consent as i64)
     .bind(client.pkce_required as i64)
-    .bind(now_iso8601())
+    .bind(crate::util::time::now_iso8601())
     .bind(client.kind.as_str())
     .bind(serde_json::to_string(&client.audiences).map_err(crate::error::AppError::internal)?)
     .bind(&client.secret_hash)
@@ -170,7 +163,7 @@ pub async fn list(pool: &SqlitePool) -> AppResult<Vec<ClientSummary>> {
 pub async fn revoke(pool: &SqlitePool, client_id: &str) -> AppResult<bool> {
     let result =
         sqlx::query("UPDATE clients SET revoked_at = ? WHERE client_id = ? AND revoked_at IS NULL")
-            .bind(now_iso8601())
+            .bind(crate::util::time::now_iso8601())
             .bind(client_id)
             .execute(pool)
             .await?;

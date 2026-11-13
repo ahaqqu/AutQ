@@ -3,7 +3,6 @@
 //! The Google `subject` is the upsert join key — never email (§4.6/D11).
 
 use sqlx::SqlitePool;
-use time::OffsetDateTime;
 
 use crate::error::AppResult;
 
@@ -21,12 +20,6 @@ pub struct User {
     pub email: String,
     pub name: Option<String>,
     pub picture: Option<String>,
-}
-
-fn now_iso8601() -> String {
-    OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
 }
 
 /// Create-or-update by `google_subject`, returning the stable identity.
@@ -48,7 +41,7 @@ pub async fn upsert_google_user(pool: &SqlitePool, identity: &GoogleIdentity) ->
             ));
         }
     }
-    let now = now_iso8601();
+    let now = crate::util::time::now_iso8601();
     let row = sqlx::query_as::<_, (i64, String, String, Option<String>, Option<String>)>(
         "INSERT INTO users (sub, google_subject, email, email_verified, name, picture, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?) \

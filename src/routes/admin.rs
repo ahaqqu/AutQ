@@ -359,12 +359,21 @@ pub async fn purge_subject(
         return deny;
     }
     // Look up first to confirm the operator's sub matches (fail closed).
+    // A DB error is a server failure, not "unknown subject": audited 500,
+    // never a bare 404 that masks an outage as an empty registry.
     let canonical: Option<(String,)> =
-        sqlx::query_as("SELECT sub FROM users WHERE google_subject = ?")
+        match sqlx::query_as("SELECT sub FROM users WHERE google_subject = ?")
             .bind(&body.google_subject)
             .fetch_optional(&state.pool)
             .await
-            .unwrap_or(None);
+        {
+            Ok(row) => row,
+            Err(err) => {
+                tracing::error!(error = %err, "purge lookup failed");
+                denied_audit(&state, "admin.purge", "purge_lookup_failed").await;
+                return admin_error(StatusCode::INTERNAL_SERVER_ERROR, "purge lookup failed");
+            }
+        };
     let Some((canonical_sub,)) = canonical else {
         return admin_error(StatusCode::NOT_FOUND, "subject not found");
     };
@@ -392,6 +401,7 @@ pub async fn purge_subject(
                     detail: Some(serde_json::json!({
                         "subject_tag": tag,
                         "sessions_unbound": result.sessions_unbound,
+                        "session_blobs_deleted": result.session_blobs_deleted,
                         "codes_invalidated": result.codes_invalidated,
                         "grants_purged": result.grants_purged,
                         "tombstoned": result.tombstoned,
@@ -421,8 +431,6 @@ pub async fn purge_subject(
         }
     }
 }
-
-pub const ROUTE_PREFIX: &str = INTERNAL_PATH;
 
 /// Audit a denied admin attempt (§4.9 item 5: failed validations are logged).
 async fn denied_audit(state: &AppState, action: &str, reason: &str) {

@@ -9,9 +9,9 @@
 //!    one, which would silently resurrect app projections.
 
 use sqlx::SqlitePool;
-use time::OffsetDateTime;
 
 use crate::error::AppResult;
+use crate::util::time;
 
 /// Tombstone retention (§9.11): 90 days of paranoia, then the row is
 /// purgeable by the retention sweep.
@@ -21,15 +21,10 @@ pub struct PurgeResult {
     pub user_id: i64,
     pub sub: String,
     pub sessions_unbound: u64,
+    pub session_blobs_deleted: u64,
     pub codes_invalidated: u64,
     pub grants_purged: u64,
     pub tombstoned: bool,
-}
-
-fn now_iso8601() -> String {
-    OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
 }
 
 fn now_unix() -> i64 {
@@ -42,7 +37,7 @@ fn google_subject_hash(google_subject: &str) -> String {
 }
 
 /// Delete the canonical identity for a Google subject: user row, session
-/// bindings (sessions' own rows die with the tower-sessions sweeper), all
+/// bindings AND their tower-sessions blobs, all
 /// authorization codes, all app grants — and tombstone the mapping.
 /// Transactional: all-or-nothing (§4.9 item 1: no partial purges).
 pub async fn purge_by_google_subject(
@@ -60,11 +55,36 @@ pub async fn purge_by_google_subject(
         return Ok(None);
     };
 
+    // Collect the SSO session ids BEFORE dropping their owner rows, so the
+    // tower-sessions blobs can be deleted in this same transaction.
+    let session_ids: Vec<(String,)> =
+        sqlx::query_as("SELECT session_id FROM session_owners WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_all(&mut *tx)
+            .await?;
+
     let sessions_unbound = sqlx::query("DELETE FROM session_owners WHERE user_id = ?")
         .bind(user_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
+
+    // The session blobs themselves: leaving them would keep the browser
+    // authenticated until the sliding TTL dies (7d) — the purge must be
+    // effective immediately. SCHEMA COUPLING: this table is created by
+    // `SqliteStore::migrate()` (tower-sessions-sqlx-store 0.16) with the
+    // default table name `tower_sessions` (`id text primary key, data blob,
+    // expiry_date integer`); both main() and the tests build the store via
+    // `SqliteStore::new`, which fixes that name. If the store is ever built
+    // with `with_table_name`, this statement must follow.
+    let mut session_blobs_deleted = 0u64;
+    for (session_id,) in &session_ids {
+        session_blobs_deleted += sqlx::query("DELETE FROM tower_sessions WHERE id = ?")
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    }
 
     // Authorization codes carry the raw subject; purge them so a live code
     // cannot mint a token for the retired sub.
@@ -92,7 +112,7 @@ pub async fn purge_by_google_subject(
     )
     .bind(google_subject_hash(google_subject))
     .bind(&sub)
-    .bind(now_iso8601())
+    .bind(time::now_iso8601())
     .bind(now_unix() + TOMBSTONE_RETENTION_DAYS * 24 * 3600)
     .execute(&mut *tx)
     .await?;
@@ -102,6 +122,7 @@ pub async fn purge_by_google_subject(
         user_id,
         sub,
         sessions_unbound,
+        session_blobs_deleted,
         codes_invalidated,
         grants_purged,
         tombstoned: true,
@@ -126,7 +147,8 @@ pub async fn tombstone_of(pool: &SqlitePool, google_subject: &str) -> AppResult<
     Ok(Some(retired_sub))
 }
 
-/// Retention sweep: drop expired tombstones (the A7 daily timer runs this).
+/// Retention sweep: drop expired tombstones. Run by the hourly DB sweeper
+/// (`routes::spawn_db_sweeper`, A3/A10) — not an A7 timer.
 pub async fn sweep_expired_tombstones(pool: &SqlitePool) -> AppResult<u64> {
     let deleted = sqlx::query("DELETE FROM deleted_subjects WHERE expires_at < ?")
         .bind(now_unix())

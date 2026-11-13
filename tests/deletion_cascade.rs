@@ -64,7 +64,7 @@ async fn purge_deletes_everything_and_tombstones() {
                     "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&\
                      scope=openid&state=state-value-0000001&nonce=nonce-value-0000001&\
                      code_challenge={challenge}&code_challenge_method=S256",
-                    autq::routes::authorize::encode_qs(RP_REDIRECT),
+                    autq::util::percent_encode_component(RP_REDIRECT),
                 ))
                 .header(header::COOKIE, cookie_header(&jar))
                 .body(Body::empty())
@@ -79,6 +79,12 @@ async fn purge_deletes_everything_and_tombstones() {
     );
 
     let (sub,): (String,) = sqlx::query_as("SELECT sub FROM users")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    // The login session's id, captured pre-purge (the owner row is the
+    // queryable link; the blob lives in tower-sessions' own table).
+    let (login_session_id,): (String,) = sqlx::query_as("SELECT session_id FROM session_owners")
         .fetch_one(&state.pool)
         .await
         .unwrap();
@@ -104,6 +110,20 @@ async fn purge_deletes_everything_and_tombstones() {
         .await
         .unwrap();
     assert_eq!(sessions, 0);
+    // The tower-sessions blob is gone too — not just its owner row:
+    // otherwise the cookie stays authenticated until the sliding TTL dies
+    // (7d). Table created by SqliteStore::migrate() (default name); the
+    // purge request's own fresh session also lives here, hence the
+    // targeted lookup rather than a COUNT(*).
+    let blob: Option<(String,)> = sqlx::query_as("SELECT id FROM tower_sessions WHERE id = ?")
+        .bind(&login_session_id)
+        .fetch_optional(&state.pool)
+        .await
+        .unwrap();
+    assert!(
+        blob.is_none(),
+        "login session blob purged in the same transaction"
+    );
     let codes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_codes")
         .fetch_one(&state.pool)
         .await
@@ -132,7 +152,8 @@ async fn purge_deletes_everything_and_tombstones() {
     );
     assert_ne!(hash, subject);
 
-    // The old session cookie no longer authenticates (binding purged).
+    // The old session cookie no longer authenticates: the blob is gone, so
+    // the request carries no session at all.
     let home = app
         .clone()
         .oneshot(
@@ -318,7 +339,7 @@ async fn unauthenticated_authorize_after_purge_reenters_login_not_old_session() 
                     "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&\
                      scope=openid&state=state-value-0000001&nonce=nonce-value-0000001&\
                      code_challenge={challenge}&code_challenge_method=S256",
-                    autq::routes::authorize::encode_qs(RP_REDIRECT),
+                    autq::util::percent_encode_component(RP_REDIRECT),
                 ))
                 .header(header::COOKIE, cookie_header(&jar))
                 .body(Body::empty())
@@ -348,7 +369,7 @@ async fn unauthenticated_authorize_after_purge_reenters_login_not_old_session() 
                     "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&\
                      scope=openid&state=state-value-0000001&nonce=nonce-value-0000001&\
                      code_challenge={challenge}&code_challenge_method=S256",
-                    autq::routes::authorize::encode_qs(RP_REDIRECT),
+                    autq::util::percent_encode_component(RP_REDIRECT),
                 ))
                 .header(header::COOKIE, cookie_header(&jar))
                 .body(Body::empty())

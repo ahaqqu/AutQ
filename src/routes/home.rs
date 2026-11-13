@@ -29,7 +29,7 @@ pub async fn current_user_id(session: &Session, state: &AppState) -> Option<i64>
     let user_id = user_id?;
 
     if let Some(created_ms) = created_at {
-        let now_ms = now_ms();
+        let now_ms = crate::util::time::now_ms();
         let absolute_ms = state.config.session_ttl_absolute_secs.saturating_mul(1000);
         if now_ms.saturating_sub(created_ms as u64) > absolute_ms {
             // Absolute cap reached: destroy regardless of recent activity.
@@ -40,15 +40,10 @@ pub async fn current_user_id(session: &Session, state: &AppState) -> Option<i64>
     }
     // Sliding refresh: touching `last_seen` makes the session modified, so the
     // layer re-saves it with a fresh inactivity window.
-    let _ = session.insert(sk::LAST_SEEN, now_ms()).await;
+    let _ = session
+        .insert(sk::LAST_SEEN, crate::util::time::now_ms())
+        .await;
     Some(user_id)
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 pub async fn home(
