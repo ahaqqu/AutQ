@@ -56,4 +56,3 @@ unsafe_code = "forbid"
 unwrap_used = "warn"
 expect_used = "warn"
 
-# (kept: `sysrng` alias above; nothing new in A6 — p256 already a dev-dep)
