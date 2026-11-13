@@ -66,8 +66,8 @@ pub async fn authorize(
         .into_response()
     };
 
-    // Fail closed when the signing key is not configured (dev without keys).
-    if state.config.signing_key.is_none() {
+    // Fail closed when no signing keys are configured (dev without keys).
+    if state.config.keyring.is_empty() {
         return bad_request("signing keys are not configured on this instance");
     }
 

@@ -99,6 +99,107 @@ impl SigningKey {
     }
 }
 
+/// Generate a fresh RSA private key as PKCS#8 PEM (the keygen runbook's
+/// step 1). `bits` must be ≥ 1024 (rsa enforces the floor).
+#[allow(clippy::expect_used)] // system randomness is a hard dependency of keygen
+pub fn generate_pkcs8_pem(bits: usize) -> AppResult<String> {
+    use rsa::pkcs8::EncodePrivateKey;
+    let mut rng = sysrng::SysRng;
+    let private = rsa::PrivateKey::new(&mut rng, bits)
+        .map_err(|err| AppError::Config(format!("keygen failed: {err}")))?;
+    private
+        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+        .map(|pem| pem.to_string())
+        .map_err(|err| AppError::Config(format!("keygen encoding failed: {err}")))
+}
+
+/// The set of signing keys served by this instance (§4.4).
+///
+/// * `keys` is ordered oldest → newest (`not_before` after the store sync);
+///   the **newest** key signs new tokens (§4.4 rotation: introduce the new
+///   `kid`, overlap, retire the old).
+/// * Private halves exist only as 0600 files; the store keeps public JWKs
+///   exclusively (§4.8 Rev 2 invariant: DB exfiltration ≠ forgery).
+#[derive(Debug, Clone, Default)]
+pub struct Keyring {
+    keys: Vec<SigningKey>,
+}
+
+impl Keyring {
+    /// Single-key keyring (AUTQ_SIGNING_KEY_FILE mode / tests).
+    pub fn single(pem: &str) -> AppResult<Self> {
+        Self::from_pems(&[pem])
+    }
+
+    /// Multi-key keyring from PEM texts, oldest → newest in the given order
+    /// (refined by `not_before` during the store sync).
+    pub fn from_pems(pems: &[&str]) -> AppResult<Self> {
+        let keys = pems
+            .iter()
+            .map(|pem| SigningKey::from_pkcs8_pem(pem))
+            .collect::<AppResult<Vec<_>>>()?;
+        Ok(Self { keys })
+    }
+
+    /// Multi-key keyring (AUTQ_KEYS_DIR mode): every `*.pem` file in the dir
+    /// is loaded; iteration order (sorted by file name) becomes the initial
+    /// oldest→newest order, refined by `not_before` during the store sync.
+    pub fn from_dir(dir: &std::path::Path) -> AppResult<Self> {
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .map_err(|err| {
+                AppError::Config(format!("cannot read keys dir {}: {err}", dir.display()))
+            })?
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|path| path.extension().map(|ext| ext == "pem").unwrap_or(false))
+            .collect();
+        paths.sort();
+        if paths.is_empty() {
+            return Err(AppError::Config(format!(
+                "no *.pem signing keys found in {}",
+                dir.display()
+            )));
+        }
+        let pems = paths
+            .iter()
+            .map(|path| {
+                // Same 0600 discipline as the single-file path (§4.9 item 7):
+                // a keys directory is a directory of secrets.
+                crate::config::check_secret_permissions(path)?;
+                std::fs::read_to_string(path).map_err(|err| {
+                    AppError::Config(format!("cannot read {}: {err}", path.display()))
+                })
+            })
+            .collect::<AppResult<Vec<_>>>()?;
+        let pems_ref: Vec<&str> = pems.iter().map(String::as_str).collect();
+        Self::from_pems(&pems_ref)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// All published keys, oldest → newest.
+    pub fn keys(&self) -> &[SigningKey] {
+        &self.keys
+    }
+
+    /// The key new tokens are signed with: the newest (§4.4).
+    pub fn signing(&self) -> Option<&SigningKey> {
+        self.keys.last()
+    }
+
+    /// Reorder to oldest → newest given `kid`s ordered by `not_before` from
+    /// the store (the authoritative publication order across restarts).
+    pub fn order_by(&mut self, kids_oldest_first: &[String]) {
+        self.keys.sort_by_key(|key| {
+            kids_oldest_first
+                .iter()
+                .position(|kid| kid == key.kid())
+                .unwrap_or(usize::MAX)
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

@@ -116,6 +116,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "hmac 0.12.1",
  "http-body-util",
  "jsonwebtoken",

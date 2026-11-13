@@ -24,16 +24,41 @@ struct Cli {
 enum Cmd {
     /// Run the HTTP server.
     Serve,
+    /// Generate an RSA signing key as PKCS#8 PEM (rotation runbook step 1).
+    /// The file is written 0600; the `kid` printed is its RFC 7638 thumbprint.
+    Keygen {
+        /// Output path for the PEM file (0600).
+        #[arg(long, value_name = "PATH")]
+        out: PathBuf,
+        /// RSA modulus size in bits (≥ 1024).
+        #[arg(long, value_name = "BITS", default_value_t = 2048)]
+        bits: usize,
+    },
 }
 
 fn main() {
     let cli = Cli::parse();
+
+    // Note: the eprintln!/println! paths below (env-file errors, keygen
+    // output, fatal errors) are deliberate CLI output — they run before or
+    // outside any tracing subscriber and are not logging-rule violations.
 
     if let Some(path) = &cli.env_file {
         if let Err(err) = config::load_env_file(path) {
             eprintln!("autq: cannot read env file {}: {err}", path.display());
             std::process::exit(2);
         }
+    }
+
+    match &cli.command {
+        Cmd::Keygen { out, bits } => {
+            if let Err(err) = keygen(out, *bits) {
+                eprintln!("autq: keygen failed: {err}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Cmd::Serve => {}
     }
 
     let cfg = match config::Config::from_env() {
@@ -64,6 +89,36 @@ fn main() {
     }
 }
 
+/// `autq keygen` — write a new signing key, 0600, and report its `kid`.
+fn keygen(out: &PathBuf, bits: usize) -> Result<(), AppError> {
+    if bits < 1024 {
+        return Err(AppError::Config("bits must be ≥ 1024".to_owned()));
+    }
+    let pem = autq::oidc::keys::generate_pkcs8_pem(bits)?;
+    use std::io::Write;
+    // Create 0600 from the start (§4.9 item 7): chmod-after-write leaves a
+    // window in which the key file is readable under a permissive umask.
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(out).map_err(|err| {
+        AppError::Config(format!(
+            "cannot create {}: {err} (refusing to overwrite an existing key file)",
+            out.display()
+        ))
+    })?;
+    file.write_all(pem.as_bytes())?;
+    let kid = autq::oidc::keys::SigningKey::from_pkcs8_pem(&pem)?
+        .kid()
+        .to_owned();
+    println!("wrote {} (0600)\nkid: {kid}", out.display());
+    Ok(())
+}
+
 async fn serve(cfg: config::Config) -> Result<(), AppError> {
     let pool = state::connect_pool(&cfg.db_url).await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
@@ -73,10 +128,42 @@ async fn serve(cfg: config::Config) -> Result<(), AppError> {
     let session_store = tower_sessions_sqlx_store::SqliteStore::new(pool.clone());
     session_store.migrate().await.map_err(AppError::internal)?;
 
+    // JWKS versioning sync (A5/§4.4): register newly-seen kids, retire files
+    // that disappeared, and order the keyring by first publication so the
+    // newest key signs. Key events are audited.
+    let events = autq::store::oidc_keys::sync(&pool, cfg.keyring.keys()).await?;
+    let order = autq::store::oidc_keys::order_oldest_first(&pool).await?;
+    let mut cfg = cfg;
+    cfg.keyring.order_by(&order);
     let app_state = state::AppState::new(pool.clone(), cfg.clone());
     let router = routes::build_router(app_state.clone());
     routes::spawn_session_expiry_task(session_store);
     routes::spawn_db_sweeper(pool);
+
+    for event in events {
+        let (action, kid) = match event.kind {
+            autq::store::oidc_keys::KeyEventKind::Added => ("key.added", event.kid),
+            autq::store::oidc_keys::KeyEventKind::ReAdded => ("key.readded", event.kid),
+            autq::store::oidc_keys::KeyEventKind::Retired => ("key.retired", event.kid),
+        };
+        audit::record(
+            &app_state,
+            audit::AuditEvent {
+                actor: audit::ACTOR_SYSTEM,
+                action,
+                client_id: None,
+                subject: None,
+                ip: None,
+                result: audit::RESULT_OK,
+                detail: Some(serde_json::json!({ "kid": kid })),
+            },
+        )
+        .await;
+    }
+    tracing::info!(
+        kids = ?app_state.config.keyring.keys().iter().map(|key| key.kid().to_owned()).collect::<Vec<_>>(),
+        "signing keys ready"
+    );
 
     // Startup is itself an audited event: the trail must exist from boot
     // (§4.9 item 5).
