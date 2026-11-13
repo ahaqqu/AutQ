@@ -1,6 +1,7 @@
 //! Router assembly: routes + session layer (tower-sessions) + tracing.
 
 pub mod admin;
+pub mod admin_validate;
 pub mod authorize;
 pub mod discovery;
 pub mod google;

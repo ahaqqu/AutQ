@@ -13,12 +13,13 @@
 //! This path is additionally excluded from public exposure by the nginx site
 //! (A7): it is never proxied publicly.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use serde::Deserialize;
 
 use crate::audit::{record, AuditEvent, ACTOR_SYSTEM, RESULT_DENIED, RESULT_OK};
@@ -26,13 +27,16 @@ use crate::state::AppState;
 use crate::store;
 use crate::util::ct_eq;
 
-const INTERNAL_PATH: &str = "/internal/admin";
-
-/// Guard: shut when unconfigured; constant-time token compare; and the call
-/// must not carry forwarded-client headers (admin traffic originates on the
-/// box — nginx allow/deny is the outer layer, this is the inner one).
+/// Guard: shut when unconfigured; constant-time token compare; loopback peer
+/// check when the socket peer is known (behind nginx on the VPS the peer is
+/// nginx itself on 127.0.0.1 — a non-loopback peer is reaching the sealed
+/// path directly); and the call must not carry forwarded-client headers.
 /// Returns the response to send when denied (None = allowed).
-async fn guard(state: &AppState, headers: &HeaderMap) -> Option<Response> {
+async fn guard(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: Option<ConnectInfo<SocketAddr>>,
+) -> Option<Response> {
     let Some(expected) = state.config.admin_token.as_ref() else {
         // Unconfigured = shut; do not even reveal that a surface exists.
         return Some(
@@ -60,18 +64,35 @@ async fn guard(state: &AppState, headers: &HeaderMap) -> Option<Response> {
                 .into_response(),
         );
     }
+    // The socket peer must be loopback. ConnectInfo is absent for in-process
+    // oneshot calls (tests), which are loopback by construction.
+    if let Some(ConnectInfo(addr)) = peer {
+        if !addr.ip().is_loopback() {
+            denied_audit(state, "admin.access", "not_loopback").await;
+            return Some(forbidden().into_response());
+        }
+    }
+    // Forwarded-client headers mean a proxy relayed this call with client
+    // context — admin traffic is never proxied with it (inner layer check;
+    // nginx allow/deny is the outer one).
     if headers.get("x-forwarded-for").is_some() || headers.get("x-real-ip").is_some() {
         denied_audit(state, "admin.access", "forwarded_ip").await;
-        return Some(
-            (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "forbidden", "reason": "not_loopback" })),
-            )
-                .into_response(),
-        );
+        return Some(forbidden().into_response());
     }
     None
 }
+
+fn forbidden() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({ "error": "forbidden", "reason": "not_loopback" })),
+    )
+        .into_response()
+}
+
+/// The admin peer extractor: ConnectInfo rides in request extensions
+/// (`into_make_service_with_connect_info` in production); absent → None.
+type PeerInfo = Option<Extension<ConnectInfo<SocketAddr>>>;
 
 #[derive(Deserialize)]
 pub struct RegisterClient {
@@ -112,15 +133,13 @@ fn admin_error(status: StatusCode, message: &str) -> Response {
     (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
-/// Peer loopback check: ConnectInfo is present on real (socket-served)
-/// requests and absent for in-process oneshot calls, which are loopback by
-/// construction.
 pub async fn register_client(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    peer: PeerInfo,
     Json(body): Json<RegisterClient>,
 ) -> Response {
-    if let Some(deny) = guard(&state, &headers).await {
+    if let Some(deny) = guard(&state, &headers, peer.map(|ext| ext.0)).await {
         return deny;
     }
     let Some(kind) = store::clients::Kind::parse(&body.kind) else {
@@ -143,6 +162,16 @@ pub async fn register_client(
         }
         if !body.audiences.is_empty() {
             return admin_error(StatusCode::BAD_REQUEST, "rp clients take no audiences");
+        }
+    }
+    // Registration-time boundary validation (repo rule 6): every external
+    // input is checked before it can reach the store.
+    if let Err(message) = super::admin_validate::redirect_uris(&body.redirect_uris) {
+        return admin_error(StatusCode::BAD_REQUEST, &message);
+    }
+    if let Some(jwk) = &body.public_jwk {
+        if let Err(message) = super::admin_validate::public_jwk(jwk) {
+            return admin_error(StatusCode::BAD_REQUEST, &message);
         }
     }
     if store::clients::find(&state.pool, &body.client_id)
@@ -210,8 +239,12 @@ pub async fn register_client(
         .into_response()
 }
 
-pub async fn list_clients(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Some(deny) = guard(&state, &headers).await {
+pub async fn list_clients(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    peer: PeerInfo,
+) -> Response {
+    if let Some(deny) = guard(&state, &headers, peer.map(|ext| ext.0)).await {
         return deny;
     }
     match store::clients::list(&state.pool).await {
@@ -226,9 +259,10 @@ pub async fn list_clients(State(state): State<Arc<AppState>>, headers: HeaderMap
 pub async fn revoke_client(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    peer: PeerInfo,
     Json(body): Json<RevokeClient>,
 ) -> Response {
-    if let Some(deny) = guard(&state, &headers).await {
+    if let Some(deny) = guard(&state, &headers, peer.map(|ext| ext.0)).await {
         return deny;
     }
     match store::clients::revoke(&state.pool, &body.client_id).await {
@@ -263,9 +297,10 @@ pub async fn revoke_client(
 pub async fn set_grant(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    peer: PeerInfo,
     Json(body): Json<SetGrant>,
 ) -> Response {
-    if let Some(deny) = guard(&state, &headers).await {
+    if let Some(deny) = guard(&state, &headers, peer.map(|ext| ext.0)).await {
         return deny;
     }
     if body.status != "allow" && body.status != "denied" {
@@ -300,8 +335,6 @@ pub async fn set_grant(
     )
         .into_response()
 }
-
-pub const ROUTE_PREFIX: &str = INTERNAL_PATH;
 
 /// Audit a denied admin attempt (§4.9 item 5: failed validations are logged).
 async fn denied_audit(state: &AppState, action: &str, reason: &str) {

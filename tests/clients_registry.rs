@@ -7,6 +7,8 @@
 
 mod support;
 
+use std::net::SocketAddr;
+
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use tower::ServiceExt;
@@ -200,6 +202,57 @@ async fn bad_token_and_forwarded_ip_are_denied_and_audited() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let rows = autq::audit::recent(&state, 50).await.unwrap();
+    assert!(rows
+        .iter()
+        .any(|r| r.action == "admin.access" && r.result == "denied"));
+
+    mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn non_loopback_peer_is_denied_and_audited() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_full(&mock.base_url, Some(ADMIN_TOKEN)).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+
+    // Socket peer on a public interface: the sealed path must refuse the
+    // call even with a valid token (loopback discipline, §4.6).
+    let mut request = admin_request(
+        "GET",
+        "/internal/admin/clients",
+        Some(ADMIN_TOKEN),
+        None,
+        &[],
+    );
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(SocketAddr::from((
+            [203, 0, 113, 9],
+            443,
+        ))));
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // The same call from a loopback peer passes the guard.
+    let mut request = admin_request(
+        "GET",
+        "/internal/admin/clients",
+        Some(ADMIN_TOKEN),
+        None,
+        &[],
+    );
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            9999,
+        ))));
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 
     let rows = autq::audit::recent(&state, 50).await.unwrap();
     assert!(rows

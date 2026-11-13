@@ -48,13 +48,6 @@ pub struct NewClient {
 }
 
 #[derive(Debug, Clone)]
-pub struct NewRpClient {
-    pub client_id: String,
-    pub redirect_uris: Vec<String>,
-    pub scopes: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
 pub struct Client {
     pub client_id: String,
     pub kind: Kind,

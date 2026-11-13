@@ -131,11 +131,19 @@ pub async fn authorize(
     }
 
     // Per-app kill switch (§4.6): a `denied` row blocks this subject+client
-    // pair without a code deploy. Absence = allowed (v1 default).
-    if !store::grants::authorize_allowed(&state.pool, &user.sub, &client.client_id)
-        .await
-        .unwrap_or(false)
-    {
+    // pair without a code deploy. Absence = allowed (v1 default). A DB error
+    // denies fail-closed too (§4.9 item 1) — audited under its own reason so
+    // an outage is never mistaken for a policy decision (§4.9 item 5).
+    let grant_denied_reason =
+        match store::grants::authorize_allowed(&state.pool, &user.sub, &client.client_id).await {
+            Ok(true) => None,
+            Ok(false) => Some("app_grant_denied"),
+            Err(err) => {
+                tracing::error!(error = %err, "grant check failed; denying fail-closed");
+                Some("grant_check_error")
+            }
+        };
+    if let Some(reason) = grant_denied_reason {
         record(
             &state,
             AuditEvent {
@@ -145,7 +153,7 @@ pub async fn authorize(
                 subject: Some(user.sub.as_str()),
                 ip: None,
                 result: crate::audit::RESULT_DENIED,
-                detail: Some(serde_json::json!({ "reason": "app_grant_denied" })),
+                detail: Some(serde_json::json!({ "reason": reason })),
             },
         )
         .await;
