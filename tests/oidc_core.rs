@@ -1,0 +1,811 @@
+//! A3 acceptance: the minimal first-party OIDC core (§4.3) — /authorize +
+//! /token (authorization_code + PKCE) + discovery + JWKS — driven in-process,
+//! including the conformance subset that A8 promotes to the release gate:
+//! exact redirect match, `state`/`nonce` enforcement, code replay, PKCE
+//! S256-only, wrong-`aud`, expired codes, RFC 9207 `iss`.
+
+#![allow(clippy::unwrap_used)]
+#![allow(clippy::expect_used)]
+
+mod support;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use sha2::{Digest, Sha256};
+use tower::ServiceExt;
+
+use support::{
+    body_string, cookie_header, login_via_google, query_param, register_client,
+    test_state_with_google,
+};
+
+const RP_CLIENT: &str = "bayiq";
+const RP_REDIRECT: &str = "https://bayiq.test/auth/callback";
+const RP_VERIFIER: &str = "test-verifier-test-verifier-test-verifier-test-verifier-01";
+
+fn challenge_for(verifier: &str) -> String {
+    support::hex(&Sha256::digest(verifier.as_bytes()));
+    autq::util::b64url_encode(&Sha256::digest(verifier.as_bytes()))
+}
+
+/// Standard authorize URL used across the conformance cases.
+fn authorize_url(challenge: &str, state: &str, nonce: &str, redirect: &str) -> String {
+    format!(
+        "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&\
+         scope=openid%20email%20profile&state={state}&nonce={nonce}&\
+         code_challenge={challenge}&code_challenge_method=S256",
+        autq::routes::authorize::encode_qs(redirect),
+    )
+}
+
+async fn exchange_code(
+    app: &axum::Router,
+    code: &str,
+    verifier: &str,
+) -> (StatusCode, serde_json::Value) {
+    let body = format!(
+        "grant_type=authorization_code&code={}&redirect_uri={}&client_id={RP_CLIENT}&code_verifier={verifier}",
+        autq::routes::authorize::encode_qs(code),
+        autq::routes::authorize::encode_qs(RP_REDIRECT),
+    );
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let json: serde_json::Value = serde_json::from_str(&body_string(response.into_body()).await)
+        .unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+/// The complete happy path: login → authorize → code → token → verified ID
+/// token against the published JWKS.
+#[tokio::test]
+async fn full_code_flow_issues_verifiable_id_token() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+
+    let jar = login_via_google(&app, &mock, "/").await;
+
+    let nonce = "test-nonce-value-000000001";
+    let challenge = challenge_for(RP_VERIFIER);
+    let authorize = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(authorize_url(
+                    &challenge,
+                    "rp-state-1234567890",
+                    nonce,
+                    RP_REDIRECT,
+                ))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(authorize.status(), StatusCode::SEE_OTHER);
+    let redirect = authorize
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(redirect.starts_with(RP_REDIRECT));
+    assert_eq!(
+        query_param(&redirect, "state"),
+        Some("rp-state-1234567890".to_owned())
+    );
+    // RFC 9207: `iss` in the authorization response (T3).
+    assert_eq!(
+        query_param(&redirect, "iss").map(|v| percent_decode(&v)),
+        Some("https://autq.test".to_owned())
+    );
+    let code = query_param(&redirect, "code").expect("code in redirect");
+
+    let (status, json) = exchange_code(&app, &code, RP_VERIFIER).await;
+    assert_eq!(status, StatusCode::OK, "token exchange: {json}");
+    let id_token = json["id_token"].as_str().expect("id_token present");
+    // RFC 6749 §5.1: `expires_in` is a lifetime in seconds, not a timestamp.
+    assert_eq!(json["expires_in"].as_u64(), Some(300), "expires_in: {json}");
+
+    // Verify against the PUBLISHED JWKS (the RP's verification path).
+    let jwks = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/jwks.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(jwks.status(), StatusCode::OK);
+    let jwks_json: serde_json::Value =
+        serde_json::from_str(&body_string(jwks.into_body()).await).unwrap();
+    let kid_header = jsonwebtoken::decode_header(id_token).unwrap().kid.unwrap();
+    let keys = jwks_json["keys"].as_array().unwrap();
+    let jwk: jsonwebtoken::jwk::Jwk = keys
+        .iter()
+        .find(|k| k["kid"] == kid_header.as_str())
+        .map(|k| serde_json::from_value(k.clone()).unwrap())
+        .expect("token kid must exist in JWKS");
+
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_issuer(&["https://autq.test"]);
+    validation.set_audience(&[RP_CLIENT]);
+    let claims = jsonwebtoken::decode::<serde_json::Value>(
+        id_token,
+        &DecodingKey::from_jwk(&jwk).unwrap(),
+        &validation,
+    )
+    .unwrap()
+    .claims;
+    assert_eq!(
+        claims["nonce"], nonce,
+        "nonce echoed into the ID token (D6)"
+    );
+    assert_eq!(claims["email"], "parent@example.com");
+    assert_eq!(claims["email_verified"], true);
+    assert_eq!(claims["name"], "Test Parent");
+    // sub is the immutable ULID minted at first login.
+    let (sub,): (String,) = sqlx::query_as("SELECT sub FROM users")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(claims["sub"], sub);
+
+    // Audit trail: grant + issuance.
+    let rows = autq::audit::recent(&state, 50).await.unwrap();
+    assert!(rows
+        .iter()
+        .any(|r| r.action == "authorize.grant" && r.result == "ok"));
+    assert!(rows
+        .iter()
+        .any(|r| r.action == "token.issue" && r.result == "ok"));
+
+    mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn discovery_advertises_the_v1_profile() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/openid-configuration")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let doc: serde_json::Value =
+        serde_json::from_str(&body_string(response.into_body()).await).unwrap();
+    assert_eq!(doc["issuer"], "https://autq.test");
+    assert_eq!(doc["authorization_endpoint"], "https://autq.test/authorize");
+    assert_eq!(doc["token_endpoint"], "https://autq.test/token");
+    assert_eq!(doc["jwks_uri"], "https://autq.test/.well-known/jwks.json");
+    assert_eq!(
+        doc["id_token_signing_alg_values_supported"][0], "RS256",
+        "RS256 only (§9.1 default)"
+    );
+    assert_eq!(doc["code_challenge_methods_supported"][0], "S256");
+    assert!(
+        doc.get("userinfo_endpoint").is_none(),
+        "Rev 2 D5: no /userinfo in v1"
+    );
+    assert_eq!(doc["authorization_response_iss_parameter_supported"], true);
+
+    mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn exact_redirect_match_enforced_no_wildcards() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+    let jar = login_via_google(&app, &mock, "/").await;
+
+    // A prefix of the registered URI must NOT be accepted (§4.9 item 2).
+    let evil = "https://bayiq.test/auth/callback.evil.example";
+    let challenge = challenge_for(RP_VERIFIER);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(authorize_url(
+                    &challenge,
+                    "state-value-0000001",
+                    "nonce-value-00000001",
+                    evil,
+                ))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "no redirect to unvalidated URI"
+    );
+
+    mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn unknown_client_rejected_without_redirect() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    let jar = login_via_google(&app, &mock, "/").await;
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+
+    let challenge = challenge_for(RP_VERIFIER);
+    let url = authorize_url(
+        &challenge,
+        "state-value-0000001",
+        "nonce-value-00000001",
+        RP_REDIRECT,
+    )
+    .replace(&format!("client_id={RP_CLIENT}"), "client_id=ghost");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(url)
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn protocol_violations_redirect_with_error() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+    let jar = login_via_google(&app, &mock, "/").await;
+    let challenge = challenge_for(RP_VERIFIER);
+
+    let run = |uri: String| {
+        let app = app.clone();
+        let jar = jar.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::COOKIE, cookie_header(&jar))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            (
+                response.status(),
+                response
+                    .headers()
+                    .get(header::LOCATION)
+                    .map(|v| v.to_str().unwrap().to_owned()),
+            )
+        }
+    };
+
+    // Missing state (T2: state must be present and bound by the RP).
+    let (status, loc) = run(format!(
+        "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&scope=openid&nonce=n-0000000000001&code_challenge={challenge}&code_challenge_method=S256",
+        autq::routes::authorize::encode_qs(RP_REDIRECT)
+    )).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let loc = loc.unwrap();
+    assert!(loc.contains("error=invalid_request"), "{loc}");
+    assert!(
+        query_param(&loc, "iss").is_none(),
+        "error responses carry no code/iss"
+    );
+
+    // Missing nonce (D6).
+    let (status, loc) = run(format!(
+        "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&scope=openid&state=s-000000000000001&code_challenge={challenge}&code_challenge_method=S256",
+        autq::routes::authorize::encode_qs(RP_REDIRECT)
+    )).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(loc.unwrap().contains("error=invalid_request"));
+
+    // PKCE `plain` rejected (T1): method=plain is not S256.
+    let (status, loc) = run(format!(
+        "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&scope=openid&state=s-000000000000001&nonce=n-0000000000001&code_challenge=plainchallenge000000000000000000000000&code_challenge_method=plain",
+        autq::routes::authorize::encode_qs(RP_REDIRECT)
+    )).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(loc.unwrap().contains("error=invalid_request"));
+
+    // No challenge at all.
+    let (status, loc) = run(format!(
+        "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&scope=openid&state=s-000000000000001&nonce=n-0000000000001",
+        autq::routes::authorize::encode_qs(RP_REDIRECT)
+    )).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(loc.unwrap().contains("error=invalid_request"));
+
+    // Non-openid scope rejected.
+    let (status, loc) = run(format!(
+        "/authorize?response_type=code&client_id={RP_CLIENT}&redirect_uri={}&scope=email&state=s-000000000000001&nonce=n-0000000000001&code_challenge={challenge}&code_challenge_method=S256",
+        autq::routes::authorize::encode_qs(RP_REDIRECT)
+    )).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(loc.unwrap().contains("error=invalid_scope"));
+
+    mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn code_replay_is_rejected_and_audited() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+    let jar = login_via_google(&app, &mock, "/").await;
+
+    let challenge = challenge_for(RP_VERIFIER);
+    let authorize = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(authorize_url(
+                    &challenge,
+                    "state-value-0000001",
+                    "nonce-value-00000001",
+                    RP_REDIRECT,
+                ))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let redirect = authorize
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let code = query_param(&redirect, "code").unwrap();
+
+    let (first, _) = exchange_code(&app, &code, RP_VERIFIER).await;
+    assert_eq!(first, StatusCode::OK);
+    let (second, json) = exchange_code(&app, &code, RP_VERIFIER).await;
+    assert_eq!(second, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json["error"], "invalid_grant",
+        "replay rejected (T1/§4.9.13)"
+    );
+
+    let rows = autq::audit::recent(&state, 50).await.unwrap();
+    assert!(rows
+        .iter()
+        .any(|r| r.action == "token.issue" && r.result == "denied"));
+
+    mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn wrong_pkce_verifier_rejected() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+    let jar = login_via_google(&app, &mock, "/").await;
+
+    let challenge = challenge_for(RP_VERIFIER);
+    let authorize = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(authorize_url(
+                    &challenge,
+                    "state-value-0000001",
+                    "nonce-value-00000001",
+                    RP_REDIRECT,
+                ))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let code = query_param(
+        authorize
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "code",
+    )
+    .unwrap();
+
+    let (status, json) = exchange_code(
+        &app,
+        &code,
+        "wrong-verifier-wrong-verifier-wrong-verifier-xxxx",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "invalid_grant");
+
+    mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn expired_code_rejected() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+
+    // Plant an already-expired code (TTL is 60s per T1).
+    let (raw_code, code_hash) = autq::store::codes::generate();
+    let old = autq::oidc::token::now_unix() as i64 - 3600;
+    autq::store::codes::insert(
+        &state.pool,
+        &autq::store::codes::NewAuthCode {
+            code_hash,
+            client_id: RP_CLIENT.to_owned(),
+            redirect_uri: RP_REDIRECT.to_owned(),
+            pkce_challenge: challenge_for(RP_VERIFIER),
+            subject: "01AAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+            scope: "openid".to_owned(),
+            nonce: Some("n".to_owned()),
+            auth_time: old,
+        },
+        old,
+    )
+    .await
+    .unwrap();
+
+    let (status, json) = exchange_code(&app, &raw_code, RP_VERIFIER).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "invalid_grant");
+
+    mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn auth_code_sweep_deletes_only_expired_codes() {
+    support::tracing_init();
+    let state = test_state_with_google(String::new()).await;
+
+    let now = autq::oidc::token::now_unix() as i64;
+    let (expired_raw, expired_hash) = autq::store::codes::generate();
+    autq::store::codes::insert(
+        &state.pool,
+        &autq::store::codes::NewAuthCode {
+            code_hash: expired_hash.clone(),
+            client_id: RP_CLIENT.to_owned(),
+            redirect_uri: RP_REDIRECT.to_owned(),
+            pkce_challenge: challenge_for(RP_VERIFIER),
+            subject: "01AAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+            scope: "openid".to_owned(),
+            nonce: None,
+            auth_time: now,
+        },
+        now - 3600,
+    )
+    .await
+    .unwrap();
+    let (_live_raw, live_hash) = autq::store::codes::generate();
+    autq::store::codes::insert(
+        &state.pool,
+        &autq::store::codes::NewAuthCode {
+            code_hash: live_hash.clone(),
+            client_id: RP_CLIENT.to_owned(),
+            redirect_uri: RP_REDIRECT.to_owned(),
+            pkce_challenge: challenge_for(RP_VERIFIER),
+            subject: "01AAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+            scope: "openid".to_owned(),
+            nonce: None,
+            auth_time: now,
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    let deleted = autq::store::codes::delete_expired(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    let _ = expired_raw;
+    // The expired code is gone; the live one survives the sweep.
+    assert!(autq::store::codes::find(&state.pool, &expired_hash)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(autq::store::codes::find(&state.pool, &live_hash)
+        .await
+        .unwrap()
+        .is_some());
+}
+
+#[tokio::test]
+async fn tampered_token_fails_jwks_verification() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+    let jar = login_via_google(&app, &mock, "/").await;
+    let _ = &jar;
+
+    let challenge = challenge_for(RP_VERIFIER);
+    let authorize = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(authorize_url(
+                    &challenge,
+                    "state-value-0000001",
+                    "nonce-value-00000001",
+                    RP_REDIRECT,
+                ))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let code = query_param(
+        authorize
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "code",
+    )
+    .unwrap();
+    let (_, json) = exchange_code(&app, &code, RP_VERIFIER).await;
+    let id_token = json["id_token"].as_str().unwrap();
+
+    // Tamper: swap a character in the payload segment.
+    let mut parts: Vec<&str> = id_token.split('.').collect();
+    let payload = parts[1].to_owned();
+    let flipped: String = payload
+        .chars()
+        .enumerate()
+        .map(|(i, c)| {
+            if i == 5 {
+                if c == 'A' {
+                    'B'
+                } else {
+                    'A'
+                }
+            } else {
+                c
+            }
+        })
+        .collect();
+    parts[1] = &flipped;
+    let tampered = parts.join(".");
+
+    let jwks = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/jwks.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let jwks_json: serde_json::Value =
+        serde_json::from_str(&body_string(jwks.into_body()).await).unwrap();
+    let jwk: jsonwebtoken::jwk::Jwk = serde_json::from_value(jwks_json["keys"][0].clone()).unwrap();
+    let validation = Validation::new(Algorithm::RS256);
+    assert!(
+        jsonwebtoken::decode::<serde_json::Value>(
+            &tampered,
+            &DecodingKey::from_jwk(&jwk).unwrap(),
+            &validation,
+        )
+        .is_err(),
+        "a tampered token must not verify"
+    );
+
+    mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn wrong_audience_is_rejected_by_verifier() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+    let jar = login_via_google(&app, &mock, "/").await;
+
+    let challenge = challenge_for(RP_VERIFIER);
+    let authorize = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(authorize_url(
+                    &challenge,
+                    "state-value-0000001",
+                    "nonce-value-00000001",
+                    RP_REDIRECT,
+                ))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let code = query_param(
+        authorize
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "code",
+    )
+    .unwrap();
+    let (_, json) = exchange_code(&app, &code, RP_VERIFIER).await;
+    let id_token = json["id_token"].as_str().unwrap();
+
+    let jwks = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/jwks.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let jwks_json: serde_json::Value =
+        serde_json::from_str(&body_string(jwks.into_body()).await).unwrap();
+    let jwk: jsonwebtoken::jwk::Jwk = serde_json::from_value(jwks_json["keys"][0].clone()).unwrap();
+
+    // A different RP validating this token (T5: token substitution).
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_audience(&["rumaq"]);
+    assert!(
+        jsonwebtoken::decode::<serde_json::Value>(
+            id_token,
+            &DecodingKey::from_jwk(&jwk).unwrap(),
+            &validation,
+        )
+        .is_err(),
+        "token for aud=bayiq must fail aud=rumaq verification"
+    );
+
+    mock.shutdown().await;
+}
+
+#[tokio::test]
+async fn unauthenticated_authorize_reenters_after_login() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+    let challenge = challenge_for(RP_VERIFIER);
+
+    // No session: authorize must bounce to /login carrying the request.
+    let authorize = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(authorize_url(
+                    &challenge,
+                    "state-value-0000001",
+                    "nonce-value-00000001",
+                    RP_REDIRECT,
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(authorize.status(), StatusCode::SEE_OTHER);
+    let login_loc = authorize
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(login_loc.starts_with("/login?continue=%2Fauthorize%3F"));
+
+    // After the Google round-trip with that continue target, the flow lands
+    // back at /authorize — now authenticated — and completes with a code.
+    let encoded_continue = query_param(&login_loc, "continue").unwrap();
+    let jar = login_via_google(&app, &mock, &percent_decode(&encoded_continue)).await;
+    let authorize = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(authorize_url(
+                    &challenge,
+                    "state-value-0000001",
+                    "nonce-value-00000001",
+                    RP_REDIRECT,
+                ))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(authorize.status(), StatusCode::SEE_OTHER);
+    let redirect = authorize
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        redirect.starts_with(RP_REDIRECT),
+        "flow completed post-login: {redirect}"
+    );
+    assert!(query_param(&redirect, "code").is_some());
+
+    mock.shutdown().await;
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}

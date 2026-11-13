@@ -43,6 +43,20 @@ pub fn b64url_decode(data: &str) -> Result<Vec<u8>, base64::DecodeError> {
     URL_SAFE_NO_PAD.decode(data)
 }
 
+/// Cryptographic randomness (codes, state, key material).
+pub fn random_bytes(len: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; len];
+    // System randomness is a hard dependency of identity issuance.
+    #[allow(clippy::expect_used)]
+    getrandom::fill(&mut buf).expect("system randomness unavailable");
+    buf
+}
+
+/// Lowercase hex encoding (hashes in the audit log and code store).
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Constant-time-ish equality: compare SHA-256 digests instead of raw bytes so
 /// timing leaks nothing about *where* two secrets differ. (For hash-vs-hash
 /// comparison this is the standard no-`subtle` pattern.)

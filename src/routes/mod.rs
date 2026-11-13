@@ -1,10 +1,14 @@
 //! Router assembly: routes + session layer (tower-sessions) + tracing.
 
+pub mod authorize;
+pub mod discovery;
 pub mod google;
 pub mod health;
 pub mod home;
+pub mod jwks;
 pub mod login;
 pub mod pages;
+pub mod token;
 
 use std::sync::Arc;
 
@@ -35,6 +39,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/login/google", get(google::start))
         .route("/login/google/callback", get(google::callback))
         .route("/logout", post(home::logout))
+        // OIDC core (A3, §4.3)
+        .route("/authorize", get(authorize::authorize))
+        .route("/token", post(token::token))
+        .route(
+            "/.well-known/openid-configuration",
+            get(discovery::discovery),
+        )
+        .route("/.well-known/jwks.json", get(jwks::jwks))
         .fallback(fallback)
         .layer(session_layer)
         .layer(tower_http::trace::TraceLayer::new_for_http())
@@ -53,6 +65,23 @@ pub fn spawn_session_expiry_task(store: SqliteStore) {
             .continuously_delete_expired(tokio::time::Duration::from_secs(60));
         if let Err(err) = task.await {
             tracing::error!(error = %err, "session expiry sweeper stopped");
+        }
+    });
+}
+
+/// Run the hourly DB-hygiene sweeper: expired authorization codes are dead
+/// weight (T1: 60-second TTL) and must not accumulate (§4.8). Extended on
+/// A10 with tombstone sweeping.
+pub fn spawn_db_sweeper(pool: sqlx::SqlitePool) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(3600));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            match crate::store::codes::delete_expired(&pool).await {
+                Ok(deleted) => tracing::info!(deleted, "expired auth_code sweep complete"),
+                Err(err) => tracing::error!(error = %err, "expired auth_code sweep failed"),
+            }
         }
     });
 }
