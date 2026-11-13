@@ -3,11 +3,14 @@
 //! anti-amplification invariant), 429 + `Retry-After` (RumaQ's shape).
 //!
 //! `governor` in-process token buckets keyed by (scope, client IP) — §4.13
-//! is explicit that this is per-process: scale up, never out. The peer IP
-//! comes from the `ConnectInfo` request extension (present on real socket
-//! serves). In-process calls and proxied requests without a peer fall back
-//! to one shared bucket — the safe direction: stricter, not looser (an
-//! attacker cannot get a wider limit by hiding their IP).
+//! is explicit that this is per-process: scale up, never out. The client IP
+//! is the socket peer, **except** that a loopback peer's `X-Forwarded-For`
+//! is trusted one hop: in the deployed topology (nginx on 127.0.0.1, A7)
+//! the socket peer is nginx for every public request, and nginx *overwrites*
+//! XFF with `$remote_addr`, so the first XFF value is the real client and
+//! cannot be spoofed. Direct (unproxied) clients key on their own peer IP;
+//! in-process calls without a peer fall back to one shared bucket — the
+//! safe direction: stricter, not looser.
 
 // Middleware invariants: the `expect`s below are construction/posture
 // guarantees (positive quotas, limiters always built), not request handling.
@@ -97,18 +100,44 @@ impl Limiters {
     }
 }
 
+/// The client IP for bucket keying: the socket peer itself, except that a
+/// **loopback** peer's `X-Forwarded-For` is trusted one hop (the nginx proxy
+/// overwrites XFF with the real `$remote_addr`, so the first value is the
+/// client and cannot be spoofed from outside). A non-loopback peer keys on
+/// its own IP — a direct attacker cannot widen their limit by sending XFF.
+/// No peer (in-process oneshot) → one shared bucket.
+fn bucket_ip(peer: Option<SocketAddr>, forwarded_for: Option<&str>) -> String {
+    if let Some(peer) = peer {
+        if peer.ip().is_loopback() {
+            if let Some(ip) = forwarded_for
+                .and_then(|v| v.split(',').next())
+                .map(str::trim)
+                .and_then(|v| v.parse::<std::net::IpAddr>().ok())
+            {
+                return ip.to_string();
+            }
+        }
+        return peer.ip().to_string();
+    }
+    "shared".to_owned()
+}
+
 /// The middleware (registered via `from_fn_with_state`).
 pub async fn rate_limit(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let Some(scope) = Scope::classify(req.uri().path(), req.method()) else {
         return next.run(req).await;
     };
 
-    let peer_ip = req
+    let peer = req
         .extensions()
         .get::<axum::extract::ConnectInfo<SocketAddr>>()
-        .map(|info| info.0.ip().to_string())
-        .unwrap_or_else(|| "shared".to_owned());
-    let key = format!("{}:{peer_ip}", scope.name());
+        .map(|info| info.0);
+    let forwarded_for = req
+        .headers()
+        .get(axum::http::HeaderName::from_static("x-forwarded-for"))
+        .and_then(|v| v.to_str().ok());
+    let client_ip = bucket_ip(peer, forwarded_for);
+    let key = format!("{}:{client_ip}", scope.name());
 
     let limiter = state
         .limiters
@@ -148,4 +177,50 @@ pub async fn rate_limit(State(state): State<Arc<AppState>>, req: Request, next: 
         })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::net::IpAddr;
+
+    fn addr(ip: &str) -> Option<SocketAddr> {
+        Some(SocketAddr::new(ip.parse::<IpAddr>().unwrap(), 44444))
+    }
+
+    #[test]
+    fn loopback_peer_trusts_xff_one_hop() {
+        // The deployed topology: nginx on loopback, real client in XFF.
+        assert_eq!(
+            bucket_ip(addr("127.0.0.1"), Some("203.0.113.7")),
+            "203.0.113.7"
+        );
+        assert_eq!(
+            bucket_ip(addr("::1"), Some("203.0.113.7, 10.0.0.1")),
+            "203.0.113.7"
+        );
+    }
+
+    #[test]
+    fn garbage_or_missing_xff_falls_back_to_peer() {
+        assert_eq!(bucket_ip(addr("127.0.0.1"), None), "127.0.0.1");
+        assert_eq!(bucket_ip(addr("127.0.0.1"), Some("not-an-ip")), "127.0.0.1");
+        assert_eq!(bucket_ip(addr("127.0.0.1"), Some("")), "127.0.0.1");
+    }
+
+    #[test]
+    fn non_loopback_peer_keys_on_itself_even_with_xff() {
+        // A direct attacker cannot widen their limit by sending XFF.
+        assert_eq!(
+            bucket_ip(addr("203.0.113.9"), Some("1.2.3.4")),
+            "203.0.113.9"
+        );
+    }
+
+    #[test]
+    fn no_peer_uses_the_shared_bucket() {
+        assert_eq!(bucket_ip(None, Some("1.2.3.4")), "shared");
+        assert_eq!(bucket_ip(None, None), "shared");
+    }
 }
