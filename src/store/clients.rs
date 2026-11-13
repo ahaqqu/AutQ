@@ -55,6 +55,9 @@ pub struct Client {
     pub scopes: Vec<String>,
     pub audiences: Vec<String>,
     pub skip_consent: bool,
+    /// Invariant-hardcoded (§4.9): PKCE S256 is required for every client at
+    /// /authorize regardless of this flag. The column stays for schema
+    /// stability; nothing branches on it.
     pub pkce_required: bool,
     pub revoked: bool,
 }
