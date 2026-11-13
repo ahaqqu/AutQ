@@ -12,8 +12,8 @@
 //! in-process calls without a peer fall back to one shared bucket — the
 //! safe direction: stricter, not looser.
 
-// Middleware invariants: the `expect`s below are construction/posture
-// guarantees (positive quotas, limiters always built), not request handling.
+// The `expect`s below are construction/posture guarantees (positive quota
+// values, a limiter per classified scope), not request handling.
 #![allow(clippy::expect_used)]
 
 use std::net::SocketAddr;
@@ -122,6 +122,35 @@ fn bucket_ip(peer: Option<SocketAddr>, forwarded_for: Option<&str>) -> String {
     "shared".to_owned()
 }
 
+/// One audit row per (scope, ip) per window (see the deny path above). The
+/// map is opportunistically pruned when large so key rotation cannot grow
+/// it unboundedly; a poisoned lock recovers — this gates bookkeeping, it
+/// must never take the middleware down.
+const AUDIT_GATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+const AUDIT_GATE_MAX_KEYS: usize = 4096;
+
+fn deny_audit_gate(key: &str) -> bool {
+    use std::sync::OnceLock;
+    static LAST: OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+        OnceLock::new();
+    let map = LAST.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut map = match map.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let now = std::time::Instant::now();
+    if map.len() > AUDIT_GATE_MAX_KEYS {
+        map.retain(|_, last| now.duration_since(*last) < AUDIT_GATE_WINDOW);
+    }
+    match map.get(key) {
+        Some(last) if now.duration_since(*last) < AUDIT_GATE_WINDOW => false,
+        _ => {
+            map.insert(key.to_owned(), now);
+            true
+        }
+    }
+}
+
 /// The middleware (registered via `from_fn_with_state`).
 pub async fn rate_limit(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let Some(scope) = Scope::classify(req.uri().path(), req.method()) else {
@@ -139,32 +168,32 @@ pub async fn rate_limit(State(state): State<Arc<AppState>>, req: Request, next: 
     let client_ip = bucket_ip(peer, forwarded_for);
     let key = format!("{}:{client_ip}", scope.name());
 
-    let limiter = state
-        .limiters
-        .as_ref()
-        .expect("limiters configured")
-        .inner
-        .get(&scope)
-        .expect("scope limiter");
+    let limiter = state.limiters.inner.get(&scope).expect("scope limiter");
 
     if limiter.check_key(&key).is_ok() {
         return next.run(req).await;
     }
 
-    // Deny: 429 + Retry-After, audited (§4.9 items 3/5).
-    record(
-        &state,
-        AuditEvent {
-            actor: ACTOR_SYSTEM,
-            action: "rate_limit.denied",
-            client_id: None,
-            subject: None,
-            ip: Some(&key),
-            result: RESULT_DENIED,
-            detail: Some(serde_json::json!({ "scope": scope.name() })),
-        },
-    )
-    .await;
+    // Deny: 429 + Retry-After (§4.9 item 3). Every denial is traced at
+    // debug; the AUDIT row is gated to one per (scope, ip) per window so an
+    // unauthenticated flood cannot amplify into audit_log growth (§4.9
+    // item 5: the trail records the *event*, not each packet).
+    tracing::debug!(scope = scope.name(), ip = %client_ip, "rate limit denied");
+    if deny_audit_gate(&key) {
+        record(
+            &state,
+            AuditEvent {
+                actor: ACTOR_SYSTEM,
+                action: "rate_limit.denied",
+                client_id: None,
+                subject: None,
+                ip: Some(&client_ip),
+                result: RESULT_DENIED,
+                detail: Some(serde_json::json!({ "scope": scope.name() })),
+            },
+        )
+        .await;
+    }
     (
         axum::http::StatusCode::TOO_MANY_REQUESTS,
         [

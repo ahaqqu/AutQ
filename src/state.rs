@@ -20,8 +20,9 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// Google discovery document, fetched lazily once per process.
     pub google_metadata: OnceCell<CoreProviderMetadata>,
-    /// Per-IP rate limiters (§4.9 item 3), built once at construction.
-    pub limiters: Option<crate::ratelimit::Limiters>,
+    /// Per-IP rate limiters (§4.9 item 3), built once at construction —
+    /// always present; there is no degraded mode that skips rate limiting.
+    pub limiters: crate::ratelimit::Limiters,
 }
 
 impl fmt::Debug for AppState {
@@ -48,7 +49,7 @@ impl AppState {
             .expect("reqwest client construction");
         Arc::new(Self {
             pool,
-            limiters: Some(crate::ratelimit::Limiters::new(&config)),
+            limiters: crate::ratelimit::Limiters::new(&config),
             config: Arc::new(config),
             http,
             google_metadata: OnceCell::new(),

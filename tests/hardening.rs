@@ -216,7 +216,7 @@ async fn jwks_rate_limit_caps_amplification() {
         let mut config = (*state.config).clone();
         config.rate_limit_jwks_per_sec = 1;
         let mut app_state = (*state).clone();
-        app_state.limiters = Some(autq::ratelimit::Limiters::new(&config));
+        app_state.limiters = autq::ratelimit::Limiters::new(&config);
         app_state.config = std::sync::Arc::new(config);
         std::sync::Arc::new(app_state)
     };
