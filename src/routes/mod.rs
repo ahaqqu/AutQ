@@ -1,6 +1,8 @@
 //! Router assembly: routes + session layer (tower-sessions) + tracing.
 
 pub mod admin;
+pub mod admin_guard;
+pub mod admin_purge;
 pub mod admin_validate;
 pub mod authorize;
 pub mod discovery;
@@ -51,7 +53,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/internal/admin/clients/revoke", post(admin::revoke_client))
         .route("/internal/admin/grants", post(admin::set_grant))
-        .route("/internal/admin/subjects/purge", post(admin::purge_subject))
+        .route(
+            "/internal/admin/subjects/purge",
+            post(admin_purge::purge_subject),
+        )
         .route("/token", post(token::token))
         .route(
             "/.well-known/openid-configuration",
