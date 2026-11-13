@@ -450,3 +450,29 @@ async fn revoked_service_client_cannot_mint() {
 
     mock.shutdown().await;
 }
+
+#[tokio::test]
+async fn authcode_grant_rejects_client_authentication() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_full(&mock.base_url, Some(ADMIN_TOKEN)).await;
+    let app = support::test_router(state.clone());
+
+    // The authorization_code grant is public-client only (§4.3): a Basic
+    // header is a credential leak in the making — reject it outright
+    // instead of silently ignoring it.
+    let (status, json) = token_request(
+        &app,
+        Some(&basic_auth("bayiq", "some-secret")),
+        "grant_type=authorization_code&code=x&client_id=bayiq&code_verifier=y",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "invalid_request");
+    assert_eq!(
+        json["error_description"],
+        "public clients must not authenticate"
+    );
+
+    mock.shutdown().await;
+}

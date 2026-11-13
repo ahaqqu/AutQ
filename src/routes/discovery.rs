@@ -16,18 +16,19 @@ use crate::state::AppState;
 
 pub async fn discovery(State(state): State<Arc<AppState>>) -> Response {
     let issuer = &state.config.public_url;
-    let mut doc = json!({
+    let doc = json!({
         "issuer": issuer,
         "authorization_endpoint": format!("{issuer}/authorize"),
         "token_endpoint": format!("{issuer}/token"),
         "jwks_uri": format!("{issuer}/.well-known/jwks.json"),
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],
-        "grant_types_supported": ["authorization_code"],
+        "grant_types_supported": ["authorization_code", "client_credentials"],
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": ["RS256"],
         "scopes_supported": ["openid", "email", "profile"],
-        "token_endpoint_auth_methods_supported": ["none"],
+        "token_endpoint_auth_methods_supported":
+            ["none", "client_secret_basic", "private_key_jwt"],
         "code_challenge_methods_supported": ["S256"],
         "claims_supported": ["sub", "email", "email_verified", "name", "picture", "nonce", "iss", "aud", "iat", "exp", "auth_time"],
         "claims_parameter_supported": false,
@@ -38,8 +39,6 @@ pub async fn discovery(State(state): State<Arc<AppState>>) -> Response {
     // Fail-closed posture is static: the endpoint describes the protocol
     // surface even while the signing key is unconfigured; consumers attempting
     // a flow will be refused at /authorize and /token.
-    let _ = &mut doc;
-
     (
         StatusCode::OK,
         [(header::CACHE_CONTROL, "public, max-age=3600")],

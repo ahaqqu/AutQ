@@ -176,11 +176,7 @@ async fn client_credentials_grant(
 }
 
 /// Deny with audit (§4.9 item 5: failed validations are audited).
-async fn deny_m2m_client(
-    state: &Arc<AppState>,
-    client_hint: Option<&str>,
-    reason: &str,
-) -> Response {
+async fn deny_m2m_client(state: &AppState, client_hint: Option<&str>, reason: &str) -> Response {
     record(
         state,
         AuditEvent {

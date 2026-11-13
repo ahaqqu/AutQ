@@ -151,6 +151,12 @@ struct AssertionClaims {
 /// the registered public JWK, `iss`/`sub` == client_id, `aud` == issuer (or
 /// the token endpoint), lifetime ≤ 1 h, not expired, alg pinned to the
 /// key's registered algorithm (`none`/HS* impossible via the JWK).
+///
+/// Known v1 limitation: jti replay detection (RFC 7523 §5.2 recommends a
+/// replay window) is NOT implemented — a captured assertion can be replayed
+/// until it expires, at most MAX_ASSERTION_LIFETIME_SECS. Acceptable behind
+/// TLS for v1; a replay cache would add state and cleanup for little gain at
+/// these lifetimes.
 fn verify_private_key_jwt(
     client: &clients::Client,
     form_client_id: Option<&str>,
