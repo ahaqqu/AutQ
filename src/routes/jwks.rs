@@ -42,9 +42,13 @@ pub async fn jwks(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
         .map(|v| {
-            v.split(',')
-                .map(str::trim)
-                .any(|candidate| candidate == etag)
+            // `*` matches the resource itself (RFC 9110 §13.1.2): it exists
+            // whenever keys are configured — the 503 above failed closed
+            // otherwise.
+            v.trim() == "*"
+                || v.split(',')
+                    .map(str::trim)
+                    .any(|candidate| candidate == etag)
         })
         .unwrap_or(false)
     {

@@ -39,6 +39,10 @@ enum Cmd {
 fn main() {
     let cli = Cli::parse();
 
+    // Note: the eprintln!/println! paths below (env-file errors, keygen
+    // output, fatal errors) are deliberate CLI output — they run before or
+    // outside any tracing subscriber and are not logging-rule violations.
+
     if let Some(path) = &cli.env_file {
         if let Err(err) = config::load_env_file(path) {
             eprintln!("autq: cannot read env file {}: {err}", path.display());
