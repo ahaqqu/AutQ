@@ -119,42 +119,64 @@ const page = context.pages()[0] ?? (await context.newPage());
 try {
   await page.goto(authorizeUrl.toString(), { waitUntil: "networkidle" });
 
-  // AutQ /login: click the Google button (bilingual — match by role/text).
-  const googleButton = page.locator('a.button[href*="/login/google"]');
-  await googleButton.waitFor({ timeout: 15_000 });
-  check("autq.login_page_rendered", true, await page.title());
-  await googleButton.click();
+  // An existing SSO session (the normal second run — and exactly what a
+  // restore produces) turns the whole leg into a redirect chain: /authorize
+  // answers with the callback directly, no login page and no Google hop.
+  // The final URL is the callback listener's, so branch on it.
+  const callbackOrigin = "http://127.0.0.1";
+  const fastPath = page.url().startsWith(callbackOrigin);
+  let googleHopped = false;
 
-  // Google staging login. The interstitial set depends on session state:
-  //   fresh → identifier (type=text id=identifierId; Google also plants a
-  //     hidden type=password decoy — use stable ids, not types)
-  //   saved session → account chooser (data-identifier=<email>)
-  //   first authorize for this client → consent screen (#submit_approve_access)
-  // Each step is conditional so any state combination works.
-  await page.waitForURL(/accounts\.google\.com/, { timeout: 30_000 });
-  check("google.reached", true);
-  const identifier = page.locator("#identifierId");
-  if (await identifier.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
-    await identifier.fill(GOOGLE_EMAIL);
-    await page.keyboard.press("Enter");
+  if (!fastPath) {
+    // AutQ /login: click the Google button (bilingual — match by role/text).
+    const googleButton = page.locator('a.button[href*="/login/google"]');
+    await googleButton.waitFor({ timeout: 15_000 });
+    check("autq.login_page_rendered", true, await page.title());
+    await googleButton.click();
+
+    // Google staging login. The interstitial set depends on session state:
+    //   fresh → identifier (type=text id=identifierId; Google also plants a
+    //     hidden type=password decoy — use stable ids, not types)
+    //   saved session → account chooser (data-identifier=<email>)
+    //   first authorize for this client → consent screen ("Continue")
+    // With a warm Google session + remembered consent the hop is TRANSIENT
+    // inside the redirect chain (accounts.google.com may never be the
+    // settled URL — found live during the restore drill), so race the
+    // Google hop against the callback arriving and branch on the outcome.
+    const googleOrCallback = await Promise.race([
+      page.waitForURL(/accounts\.google\.com/, { timeout: 30_000 }).then(() => "google").catch(() => "timeout"),
+      page.waitForURL((u) => String(u).startsWith(callbackOrigin), { timeout: 30_000 }).then(() => "callback"),
+    ]);
+    googleHopped = googleOrCallback === "google";
+    check("autq.login_flow_progressed", true, googleOrCallback);
+  } else {
+    check("autq.sso_fast_path", true, "authorize answered with the callback directly (live SSO session)");
   }
-  const passwd = page.locator('input[name="Passwd"]');
-  if (await passwd.waitFor({ timeout: 20_000 }).then(() => true).catch(() => false)) {
-    await passwd.fill(GOOGLE_PASSWORD);
-    await page.keyboard.press("Enter");
+
+  if (googleHopped) {
+    const identifier = page.locator("#identifierId");
+    if (await identifier.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
+      await identifier.fill(GOOGLE_EMAIL);
+      await page.keyboard.press("Enter");
+    }
+    const passwd = page.locator('input[name="Passwd"]');
+    if (await passwd.waitFor({ timeout: 20_000 }).then(() => true).catch(() => false)) {
+      await passwd.fill(GOOGLE_PASSWORD);
+      await page.keyboard.press("Enter");
+    }
+    const chooser = page.locator(`[data-identifier="${GOOGLE_EMAIL}"]`);
+    if (await chooser.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
+      await chooser.click();
+    }
+    // Google's current consent screen: a "Continue" button (the old
+    // #submit_approve_access id is gone). Approval is remembered per
+    // account+client, so later runs skip this screen entirely.
+    const approve = page.locator('button:has-text("Continue")');
+    if (await approve.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
+      await approve.click();
+    }
+    await page.waitForURL((u) => !String(u).includes("accounts.google.com"), { timeout: 60_000 });
   }
-  const chooser = page.locator(`[data-identifier="${GOOGLE_EMAIL}"]`);
-  if (await chooser.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
-    await chooser.click();
-  }
-  // Google's current consent screen: a "Continue" button (the old
-  // #submit_approve_access id is gone). Approval is remembered per
-  // account+client, so later runs skip this screen entirely.
-  const approve = page.locator('button:has-text("Continue")');
-  if (await approve.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
-    await approve.click();
-  }
-  await page.waitForURL((u) => !String(u).includes("accounts.google.com"), { timeout: 60_000 });
 } finally {
   // The callback may race the waitForURL; give it a beat before teardown.
   await page.waitForTimeout(500);
