@@ -7,28 +7,27 @@ production never share key material, the `oidc_keys` table, the database,
 the admin token, or the Google client. The staging Google client's redirect
 URIs list only staging origins; the prod client lists only prod origins.
 
-## One-time provisioning
+## One-time provisioning (done 2026-11-14 via ahaqqu/vps)
 
 1. **Google Cloud console**: create the *staging* OAuth client
    (`autq-staging`), authorized redirect URIs:
    - `https://autq-staging.ahaqqu.com/login/google/callback`
-   - the smoke callback origin(s) (`http://127.0.0.1:*/callback` for the
-     Playwright smoke's local RP listener)
-2. **Secrets** (root-only 0600, distinct from production):
-   ```sh
-   autq keygen --out /etc/autq/secrets-staging/keys/signing.pem --bits 2048
-   dd if=/dev/urandom bs=32 count=1 | base64 > /etc/autq/secrets-staging/audit-hmac.key
-   dd if=/dev/urandom bs=32 count=1 | base64 > /etc/autq/secrets-staging/admin-token
-   # google-client-secret ← the STAGING client secret
-   chmod -R go-rwx /etc/autq/secrets-staging && chown -R root:autq /etc/autq/secrets-staging
-   ```
-3. **Env**: `deploy/env/autq-staging.env.example` → `/etc/autq/autq-staging.env`.
-4. **Unit**: `deploy/systemd/autq-staging.service` → enable + start.
-5. **nginx**: staging vhost (copy of `autq.conf` with the staging host and
-   port 8081 upstream; cert-only lineage
-   `-d autq-staging.ahaqqu.com`).
-6. **Probe RP client** for the smoke (loopback via SSH tunnel — A4 sealing):
-   register `smoke-probe` per `scripts/smoke/README.md`.
+   - the smoke callback origin `http://127.0.0.1` (Google's loopback rule
+     accepts any port; AutQ itself needs the exact literal — register it on
+     the probe RP, see `scripts/smoke/README.md`)
+2. **Everything on the box** is `sudo autq/bootstrap.sh staging pre-merge`
+   (ahaqqu/vps repo): the `autq-staging` env file
+   (`/etc/autq-staging/autq-staging.env`, root:root 0600 — systemd reads it,
+   the process never does), the disjoint secrets under
+   `/etc/autq-staging/secrets/` (keys/, audit-hmac.key, admin-token; the
+   Google secret is pasted by hand), and the certbot cert-only lineage
+   `-d autq-staging.ahaqqu.com` (webroot `/var/www/html`). The unit, vhost
+   (port 8091 upstream) and deploy contract are installed by the vps
+   applier from the repo's `autq-staging/` project.
+3. **Probe RP client** for the smoke (sealed admin path — on the box:
+   `sudo autq/bootstrap.sh staging register-app '<json>'`; locally via an
+   SSH tunnel to loopback 8091): register `smoke-probe` with the literal
+   redirect URIs per `scripts/smoke/README.md`.
 
 ## The promotion gate (§8 hard gate; runbook, not workflow)
 

@@ -1,45 +1,57 @@
 # Deploy & operations runbook (A7, §5/§7.2)
 
-AutQ runs on the VPS as a **systemd service behind nginx** at
-`autq.ahaqqu.com` (DokumenQ pattern): one binary, SQLite state on disk,
-secrets as root-owned 0600 files via the vps applier. Scale up, never out
-(§4.13).
+AutQ runs on the VPS as **two systemd services behind nginx** — production
+at `autq.ahaqqu.com` (loopback 8090) and staging at
+`autq-staging.ahaqqu.com` (loopback 8091) — one binary each, SQLite state
+on disk, secrets as root-owned 0600 files delivered via `LoadCredential=`.
+The **installed host truth is the ahaqqu/vps repo** (`autq/` +
+`autq-staging/` projects: unit, vhost, deploy contract, sudoers,
+bootstrap); the copies in this repo's `deploy/` are the original drafts.
+Scale up, never out (§4.13).
 
 ## Layout on the box
 
 | Path | Purpose |
 |---|---|
-| `/srv/autq/bin/autq` | the binary (swapped by deploys; read-only to the unit) |
-| `/srv/releases/autq/{current,previous}` | release trees kept by `vps-deploy` for rollback |
-| `/var/lib/autq/autq.db` | SQLite (WAL) — identity state, lives outside deploys |
-| `/etc/autq/autq.env` | env file (0600) — non-secret knobs (`deploy/env/autq.env.example`) |
-| `/etc/autq/secrets/` | 0600 root-owned secrets; unit reads them via `LoadCredential=` |
-| `/var/lib/autq-staging`, `/etc/autq/secrets-staging/` | staging instance (D8: nothing shared with prod) |
+| `/srv/autq.app/autq` | the production binary (root-owned; swapped by `vps-deploy`) |
+| `/srv/autq.app.previous`, `.failed` | rollback trees kept by the deploy contract |
+| `/srv/autq-staging.app/autq` | the staging binary (same contract, `vps-deploy autq-staging`) |
+| `/var/lib/autq/autq.db`, `/var/lib/autq-staging/autq.db` | SQLite (WAL) per instance — lives outside deploys |
+| `/etc/autq/autq.env`, `/etc/autq-staging/autq-staging.env` | env files (root:root 0600, read by systemd `EnvironmentFile=` — the unprivileged process never opens them) |
+| `/etc/autq/secrets/`, `/etc/autq-staging/secrets/` | root-owned secret sources via `LoadCredential=` (keys/, audit-hmac.key, admin-token, google-client-secret) |
 
-## First provisioning (V1 in ahaqqu/vps)
+The deploy contract is `/etc/vps/deploy/autq(-staging).conf`; uploads land
+at `/srv/vps-incoming/<app>.tar.gz` as the `autq-deploy` /
+`autq-staging-deploy` identities.
 
-1. `useradd -r -d /var/lib/autq -s /usr/sbin/nologin autq`
-2. Copy `deploy/systemd/autq.service` → `/etc/systemd/system/`; adapt the
-   applier manifest (`deploy/deploy.conf`) to the vps applier grammar.
-3. Secrets (root-only, 0600, `chown root:autq` so `LoadCredential` can read):
-   - `secrets/keys/signing-current.pem` ← `autq keygen --out …` (runbook A5)
-   - `secrets/audit-hmac.key` ← 32 random bytes (hex or raw)
-   - `secrets/admin-token` ← 256-bit token (for the sealed admin surface)
-   - `secrets/google-client-secret` ← the fleet's one Google client secret
-4. nginx: `deploy/nginx/autq.conf`; certbot **cert-only** lineage:
-   `certbot certonly --webroot -w /var/www/certbot -d autq.ahaqqu.com`
-5. DNS: `autq.ahaqqu.com` A → box, **DNS-only grey cloud** (§9.4 v1).
-6. Backups: `deploy/backup/autq-backup.sh` + restic repo + **offline copy of
-   the restic password**; keys are NOT in backups (D19).
-7. Register the first clients via the sealed admin path (A4) — loopback
+## First provisioning (done 2026-11-14; ahaqqu/vps PR #41)
+
+1. Cloudflare DNS: A `autq` + A `autq-staging` → box, **DNS-only grey
+   cloud** (§9.4 v1).
+2. `sudo autq/bootstrap.sh prod|staging pre-merge` (vps repo): service user,
+   state roots, RSA-2048 signing key (`secrets/keys/signing-current.pem`),
+   audit HMAC key, admin token, env files, certbot **cert-only** webroot
+   (`-w /var/www/html`) lineages. The Google client secret is pasted by the
+   owner into `secrets/google-client-secret` by hand.
+3. Merge the vps PR → the applier installs unit + vhost + deploy contract +
+   sudoers; `bin/bootstrap` creates the deploy identities.
+4. Backups: **fast-follow PR** (§5 hard gate before BayiQ integration) —
+   restic repo + offline password; keys are NOT in backups (D19).
+5. Register relying parties via the sealed admin path (A4) — loopback
    only; nginx returns 404 for `/internal/` from outside.
 
 ## Deploy (§7.2)
 
 ```sh
-cargo build --release           # locally or in CI; ship target/release/autq
-vps-deploy autq                 # applier: swap tree → restart unit (contract)
+docker run --rm -v "$PWD":/src -w /src rust:1-bookworm cargo build --release
+tar -czf autq.tar.gz -C target/release autq
+rsync -a autq.tar.gz autq-deploy:/srv/vps-incoming/
+ssh autq-deploy 'sudo -n /usr/local/sbin/vps-deploy autq'
 ```
+
+The build runs in `rust:1-bookworm` (Debian glibc match with the box;
+never build on the box — no swap). Staging is the same contract with the
+`autq-staging-deploy` identity and `vps-deploy autq-staging`.
 
 Promotion rule (A8): **staging smoke green first** — all three gates of
 `docs/STAGING.md` (repo suite incl. the in-process conformance subset, the
@@ -74,8 +86,11 @@ relying parties' local sessions keep working (§4.5).
 
 ## Hard gates before production promotion (§8)
 
-- [ ] A8 smoke green + OIDC conformance subset green
-- [ ] restore drill executed once (log above)
-- [ ] rollback verified once (`vps-deploy autq --rollback` on staging)
-- [ ] no secret values in any repo
-- [ ] staging and production signing keys provably distinct (D8)
+- [x] A8 smoke green + OIDC conformance subset green — 2026-11-14: prober
+      14/14 + full Playwright login 17/17 against staging (`smoke-probe` RP)
+- [ ] restore drill executed once (log above — fast-follow backup PR)
+- [x] rollback verified once (`vps-deploy autq-staging --rollback` →
+      prober 14/14 on the previous tree → redeploy → 14/14) — 2026-11-14
+- [x] no secret values in any repo (bin/check-secrets + manual secret paste)
+- [x] staging and production signing keys provably distinct (D8) —
+      2026-11-14: published JWKS kids are disjoint sets
