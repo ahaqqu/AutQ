@@ -53,7 +53,7 @@ pub async fn login_page(
     State(_state): State<Arc<AppState>>,
     Query(query): Query<LoginQuery>,
     headers: axum::http::HeaderMap,
-) -> String {
+) -> axum::response::Response {
     let accept_language = headers
         .get(axum::http::header::ACCEPT_LANGUAGE)
         .and_then(|v| v.to_str().ok());
@@ -85,5 +85,8 @@ pub async fn login_page(
         google = pages::escape(strings.login_google),
         start_url = start_url,
     );
-    pages::document(lang, strings.login_title, &body)
+    // axum maps a bare String return to text/plain; nosniff would then stop
+    // browsers from rendering the page at all (found live in the Gate 3
+    // browser run). Pages MUST go through html_response.
+    super::pages::html_response(super::pages::document(lang, strings.login_title, &body))
 }
