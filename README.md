@@ -23,7 +23,7 @@ authentication — sign in once, be signed in across the family of apps.
 | A4 | Client registry (first-party RPs + service clients) | done |
 | A5 | Key management: keygen, `kid` rotation with overlap | done |
 | A6 | m2m: `client_credentials`, audience-scoped short-TTL tokens | done |
-| A7 | VPS deployment: hardened systemd unit, nginx, deploy contract (backups: fast-follow PR) | done |
+| A7 | VPS deployment: hardened systemd unit, nginx, deploy contract, nightly encrypted backup + hourly production probe, restore drill | done |
 | A8 | Staging + login smoke test + OIDC conformance subset gate | done |
 | A9 | Hardening: rate limits, CSP/secure headers, audit coverage | done |
 | A10 | Account deletion cascade + per-app deletion contract | done |
