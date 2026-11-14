@@ -11,7 +11,9 @@
 //
 // Prereqs (documented in README.md in this dir):
 //   npm ci && npx playwright install chromium
-//   - staging reachable, `smoke-probe` RP registered with this callback origin
+//   - staging reachable, `smoke-probe` RP registered with the callback origin
+//     (run with SMOKE_FIXED_PORT=<port> and register that exact URI — exact
+//     redirect match allows no wildcards)
 //   - SMOKE_GOOGLE_EMAIL / SMOKE_GOOGLE_PASSWORD: a DEDICATED staging Google
 //     account (never production credentials — D8)
 //
@@ -33,6 +35,12 @@ const GOOGLE_EMAIL = process.env.SMOKE_GOOGLE_EMAIL;
 const GOOGLE_PASSWORD = process.env.SMOKE_GOOGLE_PASSWORD;
 const CLIENT_ID = flag("client-id", process.env.SMOKE_CLIENT_ID ?? "smoke-probe");
 const HEADLESS = !process.env.SMOKE_HEADED;
+// A8's exact redirect match (§4.9 item 2) allows no wildcards, so the
+// callback URI must be a REGISTERED literal: set SMOKE_FIXED_PORT to pin
+// the listener (register http://127.0.0.1:<port>/callback on the probe RP
+// once). Unset, the listener binds an ephemeral port and AutQ would reject
+// the authorize redirect as unregistered.
+const FIXED_PORT = Number.parseInt(process.env.SMOKE_FIXED_PORT ?? "", 10);
 
 if (!GOOGLE_EMAIL || !GOOGLE_PASSWORD) {
   console.error("SMOKE_GOOGLE_EMAIL / SMOKE_GOOGLE_PASSWORD required (staging-only account, never production)");
@@ -63,7 +71,7 @@ const listen = (port) =>
     server.listen(port, "127.0.0.1", () => resolve({ server, port: server.address().port }));
   });
 
-const { server, port } = await listen(0);
+const { server, port } = await listen(Number.isInteger(FIXED_PORT) && FIXED_PORT > 0 ? FIXED_PORT : 0);
 const redirectUri = `http://127.0.0.1:${port}/callback`;
 
 const callbackPromise = new Promise((resolve, reject) => {

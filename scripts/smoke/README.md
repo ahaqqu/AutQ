@@ -25,27 +25,30 @@ npm install && npx playwright install chromium
 ```
 
 Register the probe RP on staging (loopback via SSH tunnel to the sealed
-admin path — `docs/STAGING.md`):
+admin path, port 8091 — or on the box: `sudo autq/bootstrap.sh staging
+register-app '<json>'`):
 
 ```sh
-ssh -L 8081:127.0.0.1:8081 vps   # then, locally:
-curl -s localhost:8081/internal/admin/clients \
+ssh -L 8091:127.0.0.1:8091 <staging box>   # then, locally:
+curl -s localhost:8091/internal/admin/clients \
   -H "Authorization: Bearer $(cat /path/to/staging-admin-token)" \
   -H "content-type: application/json" \
-  -d '{"client_id":"smoke-probe","kind":"rp","redirect_uris":["http://callback.invalid/replace-me"]}'
+  -d '{"client_id":"smoke-probe","kind":"rp","redirect_uris":["http://127.0.0.1:8989/callback","http://127.0.0.1:0/callback"]}'
 ```
 
-The script's redirect URI is `http://127.0.0.1:<random>/callback` — update
-the probe client's redirect list to allow `http://127.0.0.1:*/callback`
-(one entry per port is fine; the port is random per run), or set a fixed
-port via `SMOKE_FIXED_PORT` support in your local copy if you prefer.
+The callback URI must be a REGISTERED literal (§4.9 item 2: exact match —
+no prefixes, no wildcards, so `http://127.0.0.1:*/callback` would never
+match). Run the login flow with `SMOKE_FIXED_PORT=8989` so the listener
+binds the registered port; the prober's `http://127.0.0.1:0/callback`
+entry is literal — nothing ever connects to port 0, gate 2 only checks
+that the authorize response targets the exact registered URI.
 
 ## Run (the promotion gate)
 
 ```sh
 export SMOKE_GOOGLE_EMAIL=staging-bot@ahaqqu.com      # DEDICATED staging account
 export SMOKE_GOOGLE_PASSWORD=…                        # never production creds (D8)
-node smoke.mjs --base-url https://autq-staging.ahaqqu.com
+SMOKE_FIXED_PORT=8989 node smoke.mjs --base-url https://autq-staging.ahaqqu.com
 cargo run --bin autq-smoke -- --base-url https://autq-staging.ahaqqu.com \
   --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback
 ```

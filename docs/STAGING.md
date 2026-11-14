@@ -38,7 +38,7 @@ No promotion without **all three** green:
 |---|---|
 | 1. Repo suite (CI) | `cargo test` — includes the full in-process conformance subset (`tests/oidc_core.rs`: redirect match, state, nonce, code replay, PKCE plain, wrong-aud, expired code, iss echo, tamper rejection) |
 | 2. Staging prober | `cargo run --bin autq-smoke -- --base-url https://autq-staging.ahaqqu.com --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback` (exit 0) |
-| 3. Staging full login flow | `node scripts/smoke/smoke.mjs --base-url https://autq-staging.ahaqqu.com` with staging Google credentials (exit 0) |
+| 3. Staging full login flow | `SMOKE_FIXED_PORT=8989 node scripts/smoke/smoke.mjs --base-url https://autq-staging.ahaqqu.com` with staging Google credentials (exit 0; the port must be the probe RP's registered literal — exact match allows no wildcards) |
 
 Then, and only then:
 
