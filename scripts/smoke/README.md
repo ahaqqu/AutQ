@@ -64,6 +64,17 @@ locked to the staging Google client.
 ## Hourly synthetic probe (§5 monitoring)
 
 `probe.sh` runs the no-login checks (discovery + JWKS + authorize bounce)
-against **production** from staging — it detects an identity outage
-*between* deploys, which the deploy-time gate cannot. Wire it to a systemd
-timer/cron on the box.
+against **production** — it detects an identity outage *between* deploys,
+which the deploy-time gate cannot. On the box it is wired as
+`autq-probe.timer` by the ahaqqu/vps repo (`autq/probe/autq-probe.sh`,
+installed at `/usr/local/sbin/autq-probe`); keep the two copies in step.
+
+The authorize-bounce fixture must be a REGISTERED (client, redirect) pair —
+exact match allows no wildcards, and an unregistered client 400s before any
+bounce. Register `smoke-probe` on PRODUCTION with the literal
+`https://probe.invalid/cb` redirect (a nonexistent host on purpose: the
+unauthenticated bounce never redirects there):
+
+```sh
+sudo autq/bootstrap.sh prod register-app '{"client_id":"smoke-probe","kind":"rp","redirect_uris":["https://probe.invalid/cb"]}'
+```
