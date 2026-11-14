@@ -23,20 +23,32 @@ pub struct LangQuery {
 
 /// Extract the authenticated user id from the session, enforcing the
 /// absolute lifetime cap (§4.5). Returns `None` when unauthenticated.
+///
+/// Authentication is the `(USER_ID, CREATED_AT)` pair, written together at
+/// login. A session that authenticates but lacks the creation marker
+/// (pre-marker legacy row, tampering, restore skew) can never pass the cap
+/// while the layer keeps sliding its inactivity window — so it is destroyed
+/// fail-closed instead of honored (audit 2026-11-15 L6).
 pub async fn current_user_id(session: &Session, state: &AppState) -> Option<i64> {
     let created_at: Option<i64> = session.get(sk::CREATED_AT).await.ok().flatten();
     let user_id: Option<i64> = session.get(sk::USER_ID).await.ok().flatten();
     let user_id = user_id?;
+    let Some(created_ms) = created_at else {
+        tracing::info!(
+            user_id,
+            "authenticated session without creation marker; destroyed"
+        );
+        let _ = session.delete().await;
+        return None;
+    };
 
-    if let Some(created_ms) = created_at {
-        let now_ms = crate::util::time::now_ms();
-        let absolute_ms = state.config.session_ttl_absolute_secs.saturating_mul(1000);
-        if now_ms.saturating_sub(created_ms as u64) > absolute_ms {
-            // Absolute cap reached: destroy regardless of recent activity.
-            tracing::info!(user_id, "session expired by absolute lifetime cap");
-            let _ = session.delete().await;
-            return None;
-        }
+    let now_ms = crate::util::time::now_ms();
+    let absolute_ms = state.config.session_ttl_absolute_secs.saturating_mul(1000);
+    if now_ms.saturating_sub(created_ms as u64) > absolute_ms {
+        // Absolute cap reached: destroy regardless of recent activity.
+        tracing::info!(user_id, "session expired by absolute lifetime cap");
+        let _ = session.delete().await;
+        return None;
     }
     // Sliding refresh: touching `last_seen` makes the session modified, so the
     // layer re-saves it with a fresh inactivity window.
@@ -98,17 +110,28 @@ pub async fn logout(
     let lang = Lang::resolve(query.lang.as_deref(), None);
     let user_id: Option<i64> = session.get(sk::USER_ID).await.ok().flatten();
     if let Some(user_id) = user_id {
-        let subject = user_id.to_string();
+        // Tag the canonical `sub` so the row correlates with the login and
+        // purge rows (§4.9 item 5) — the numeric id is not the audit
+        // subject anywhere else. The row may already be gone (A10 cascade
+        // mid-session): audit the dangling logout without inventing a
+        // subject for it (audit 2026-11-15 L8).
+        let sub = store::users::by_id(&state.pool, user_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|user| user.sub);
         record(
             &state,
             AuditEvent {
                 actor: ACTOR_USER,
                 action: "logout",
                 client_id: None,
-                subject: Some(&subject),
+                subject: sub.as_deref(),
                 ip: None,
                 result: RESULT_OK,
-                detail: None,
+                detail: sub
+                    .is_none()
+                    .then(|| serde_json::json!({ "reason": "identity_gone", "user_id": user_id })),
             },
         )
         .await;
