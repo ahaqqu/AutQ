@@ -68,8 +68,14 @@ pub async fn authorize(
     };
 
     // Fail closed when no signing keys are configured (dev without keys).
+    // Post-validation, so it redirects with `error=server_error` like every
+    // other late failure (§4.1.2.1) — the RP learns of the failure and its
+    // `state` is released (audit 2026-11-15 L9).
     if state.config.keyring.is_empty() {
-        return bad_request("signing keys are not configured on this instance");
+        return protocol_error(
+            "server_error",
+            "signing keys are not configured on this instance",
+        );
     }
 
     // Response type: authorization code only.
@@ -186,7 +192,7 @@ pub async fn authorize(
     };
     if let Err(err) = store::codes::insert(&state.pool, &new_code, now).await {
         tracing::error!(error = %err, "cannot persist authorization code");
-        return server_error("internal error");
+        return protocol_error("server_error", "internal error");
     }
 
     record(
@@ -234,15 +240,6 @@ fn bad_request(message: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
         axum::Json(serde_json::json!({ "error": "invalid_request", "message": message })),
-    )
-        .into_response()
-}
-
-/// Server-side failure (our fault, not the RP's): 500 with `server_error`.
-fn server_error(message: &str) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        axum::Json(serde_json::json!({ "error": "server_error", "message": message })),
     )
         .into_response()
 }

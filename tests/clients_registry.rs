@@ -426,6 +426,33 @@ async fn grant_kill_switch_blocks_authorize_for_one_subject() {
     mock.shutdown().await;
 }
 
+/// Migration 0011 added the CHECK: any status outside {'allow','denied'} is
+/// refused by the schema itself, not just by the admin writer — the bug
+/// class behind the kill switch (audit 2026-11-15 L5) is unrepresentable at
+/// rest (L5's runtime half, `status = 'allow'`, is enforced in grants.rs).
+#[tokio::test]
+async fn foreign_grant_status_is_unrepresentable_at_rest() {
+    support::tracing_init();
+    let state = test_state_with_google(String::new()).await;
+
+    let refused = sqlx::query(
+        "INSERT INTO app_grants (subject, client_id, status, created_at) \
+         VALUES ('s', 'c', 'ALLOW', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&state.pool)
+    .await;
+    assert!(refused.is_err(), "CHECK must reject a foreign status");
+
+    // The documented pair still writes.
+    sqlx::query(
+        "INSERT INTO app_grants (subject, client_id, status, created_at) \
+         VALUES ('s', 'c', 'allow', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+}
+
 const RP_VERIFIER: &str = "registry-verifier-registry-verifier-registry-verifier-01";
 
 fn sha256(data: &str) -> [u8; 32] {

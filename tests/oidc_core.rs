@@ -422,6 +422,119 @@ async fn code_replay_is_rejected_and_audited() {
     mock.shutdown().await;
 }
 
+/// The single-use invariant under real interleaving (§4.9 item 13): two
+/// exchanges race the same code and exactly one wins the atomic verdict
+/// (audit 2026-11-15 L3 — the replay test above is sequential only).
+#[tokio::test]
+async fn concurrent_double_exchange_yields_exactly_one_token() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+    let jar = login_via_google(&app, &mock, "/").await;
+
+    let challenge = challenge_for(RP_VERIFIER);
+    let authorize = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(authorize_url(
+                    &challenge,
+                    "state-value-0000001",
+                    "nonce-value-00000001",
+                    RP_REDIRECT,
+                ))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let code = query_param(
+        authorize
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "code",
+    )
+    .unwrap();
+
+    let (first, second) = tokio::join!(
+        exchange_code(&app, &code, RP_VERIFIER),
+        exchange_code(&app, &code, RP_VERIFIER),
+    );
+    let oks = [first.0, second.0]
+        .into_iter()
+        .filter(|s| *s == StatusCode::OK)
+        .count();
+    let denies = [first.0, second.0]
+        .into_iter()
+        .filter(|s| *s == StatusCode::BAD_REQUEST)
+        .count();
+    assert_eq!(oks, 1, "exactly one exchange issues a token");
+    assert_eq!(denies, 1, "the loser is rejected");
+    let loser = if first.0 == StatusCode::BAD_REQUEST {
+        &first.1
+    } else {
+        &second.1
+    };
+    assert_eq!(loser["error"], "invalid_grant");
+
+    mock.shutdown().await;
+}
+
+/// The consume verdict is atomic on BOTH state bits (audit 2026-11-15 L1):
+/// a code whose TTL has lapsed fails the transactional UPDATE even though it
+/// is not consumed — it stays unconsumed, so no token can be minted for it.
+#[tokio::test]
+async fn expired_code_fails_the_atomic_verdict() {
+    support::tracing_init();
+    let state = test_state_with_google(String::new()).await;
+
+    let code_hash = "hash-expired-atomic-verdict";
+    autq::store::codes::insert(
+        &state.pool,
+        &autq::store::codes::NewAuthCode {
+            code_hash: code_hash.to_owned(),
+            client_id: RP_CLIENT.to_owned(),
+            redirect_uri: RP_REDIRECT.to_owned(),
+            pkce_challenge: "unused-challenge".to_owned(),
+            subject: "unused-subject".to_owned(),
+            scope: "openid".to_owned(),
+            nonce: None,
+            auth_time: 0,
+        },
+        autq::oidc::token::now_unix() as i64,
+    )
+    .await
+    .unwrap();
+    // Backdate past the TTL: simulate the clock lapsing between the route's
+    // fast-path read and the transaction.
+    sqlx::query("UPDATE auth_codes SET expires_at = 0 WHERE code_hash = ?")
+        .bind(code_hash)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let mut tx = state.pool.begin().await.unwrap();
+    let won =
+        autq::store::codes::consume_in_tx(&mut tx, code_hash, autq::oidc::token::now_unix() as i64)
+            .await
+            .unwrap();
+    drop(tx);
+
+    assert!(!won, "expired code must lose the verdict");
+    let (consumed,): (i64,) = sqlx::query_as("SELECT consumed FROM auth_codes WHERE code_hash = ?")
+        .bind(code_hash)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(consumed, 0, "the expired code is not burned");
+}
+
 #[tokio::test]
 async fn wrong_pkce_verifier_rejected() {
     support::tracing_init();
