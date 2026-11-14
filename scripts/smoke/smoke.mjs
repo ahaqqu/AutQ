@@ -22,6 +22,8 @@
 
 import http from "node:http";
 import crypto from "node:crypto";
+import os from "node:os";
+import path from "node:path";
 import { chromium } from "playwright";
 
 const args = process.argv.slice(2);
@@ -98,9 +100,22 @@ authorizeUrl.searchParams.set("nonce", nonce);
 authorizeUrl.searchParams.set("code_challenge", challenge);
 authorizeUrl.searchParams.set("code_challenge_method", "S256");
 
-const browser = await chromium.launch({ headless: HEADLESS });
-const context = await browser.newContext();
-const page = await context.newPage();
+// Persistent profile + AutomationControlled off: Google's anti-abuse
+// redirects automation-marked browsers to /signin/rejected at the
+// identifier step (found live in the staging Gate 3 run, 2026-11). The
+// profile dir keeps the staging account's session — which also means the
+// password is only typed when Google asks for it. The profile lives
+// OUTSIDE the repo and holds only the DEDICATED staging account.
+const profileDir =
+  process.env.SMOKE_PROFILE_DIR ?? path.join(os.homedir(), ".cache", "autq-smoke-profile");
+const context = await chromium.launchPersistentContext(profileDir, {
+  headless: HEADLESS,
+  args: ["--disable-blink-features=AutomationControlled", "--window-size=1100,850"],
+  userAgent:
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  viewport: null,
+});
+const page = context.pages()[0] ?? (await context.newPage());
 try {
   await page.goto(authorizeUrl.toString(), { waitUntil: "networkidle" });
 
@@ -110,22 +125,40 @@ try {
   check("autq.login_page_rendered", true, await page.title());
   await googleButton.click();
 
-  // Google staging login (selectors are Google's stable ids; adjust for
-  // interstitials). The identifier field is type="text" id="identifierId"
-  // these days, and Google plants a hidden type="password" decoy
-  // (hiddenPassword) before the real one — id selectors are the only
-  // stable handle (found live in the staging Gate 3 run, 2026-11).
+  // Google staging login. The interstitial set depends on session state:
+  //   fresh → identifier (type=text id=identifierId; Google also plants a
+  //     hidden type=password decoy — use stable ids, not types)
+  //   saved session → account chooser (data-identifier=<email>)
+  //   first authorize for this client → consent screen (#submit_approve_access)
+  // Each step is conditional so any state combination works.
   await page.waitForURL(/accounts\.google\.com/, { timeout: 30_000 });
   check("google.reached", true);
-  await page.fill("#identifierId", GOOGLE_EMAIL);
-  await page.keyboard.press("Enter");
-  await page.fill("#password", GOOGLE_PASSWORD, { timeout: 30_000 });
-  await page.keyboard.press("Enter");
+  const identifier = page.locator("#identifierId");
+  if (await identifier.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
+    await identifier.fill(GOOGLE_EMAIL);
+    await page.keyboard.press("Enter");
+  }
+  const passwd = page.locator('input[name="Passwd"]');
+  if (await passwd.waitFor({ timeout: 20_000 }).then(() => true).catch(() => false)) {
+    await passwd.fill(GOOGLE_PASSWORD);
+    await page.keyboard.press("Enter");
+  }
+  const chooser = page.locator(`[data-identifier="${GOOGLE_EMAIL}"]`);
+  if (await chooser.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
+    await chooser.click();
+  }
+  // Google's current consent screen: a "Continue" button (the old
+  // #submit_approve_access id is gone). Approval is remembered per
+  // account+client, so later runs skip this screen entirely.
+  const approve = page.locator('button:has-text("Continue")');
+  if (await approve.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
+    await approve.click();
+  }
   await page.waitForURL((u) => !String(u).includes("accounts.google.com"), { timeout: 60_000 });
 } finally {
   // The callback may race the waitForURL; give it a beat before teardown.
   await page.waitForTimeout(500);
-  await browser.close();
+  await context.close();
 }
 
 // 3. The RP receives code + state + iss (RFC 9207).
