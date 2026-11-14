@@ -18,12 +18,12 @@ authentication — sign in once, be signed in across the family of apps.
 | Ticket | Scope | State |
 |---|---|---|
 | A1 | Rust scaffold: axum + sqlx/SQLite, `/healthz`, env-file config, JSON logs, audit log | done |
-| A2 | Google sign-in + bilingual (en/id) login UI + SSO session cookie | planned |
-| A3 | OIDC core: `/authorize` + `/token` (PKCE) + discovery + JWKS | planned |
-| A4 | Client registry (first-party RPs + service clients) | planned |
-| A5 | Key management: keygen, `kid` rotation with overlap | planned |
-| A6 | m2m: `client_credentials`, audience-scoped short-TTL tokens | planned |
-| A7 | VPS deployment: hardened systemd unit, nginx, backups | done |
+| A2 | Google sign-in + bilingual (en/id) login UI + SSO session cookie | done |
+| A3 | OIDC core: `/authorize` + `/token` (PKCE) + discovery + JWKS | done |
+| A4 | Client registry (first-party RPs + service clients) | done |
+| A5 | Key management: keygen, `kid` rotation with overlap | done |
+| A6 | m2m: `client_credentials`, audience-scoped short-TTL tokens | done |
+| A7 | VPS deployment: hardened systemd unit, nginx, deploy contract (backups: fast-follow PR) | done |
 | A8 | Staging + login smoke test + OIDC conformance subset gate | done |
 | A9 | Hardening: rate limits, CSP/secure headers, audit coverage | done |
 | A10 | Account deletion cascade + per-app deletion contract | done |
