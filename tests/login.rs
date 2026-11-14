@@ -122,6 +122,13 @@ async fn login_page_renders_english_and_indonesian() {
         .await
         .unwrap();
     assert_eq!(en.status(), StatusCode::OK);
+    // The page must be text/html: axum maps a bare String handler return to
+    // text/plain, and with nosniff browsers then refuse to render it (found
+    // live during the staging Gate 3 browser run).
+    assert_eq!(
+        en.headers().get(axum::http::header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
     let en_body = body_string(en.into_body()).await;
     assert!(en_body.contains("Sign in with Google"));
     assert!(en_body.contains("href=\"/login/google"));
