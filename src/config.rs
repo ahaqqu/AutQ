@@ -331,7 +331,20 @@ fn read_key_file(path: &Path) -> AppResult<[u8; 32]> {
 }
 
 pub(crate) fn check_secret_permissions(path: &Path) -> AppResult<()> {
+    let credentials_dir = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
+    check_secret_permissions_in(path, credentials_dir.as_deref())
+}
+
+fn check_secret_permissions_in(path: &Path, credentials_dir: Option<&Path>) -> AppResult<()> {
     use std::os::unix::fs::PermissionsExt;
+    // systemd LoadCredential= files are exempt from the 0600 rule: their mode
+    // is systemd-managed (0440 on Debian 12) and the isolation comes from the
+    // per-unit mount namespace — only the unit can see /run/credentials/<unit>
+    // at all. The 0600 rule (§4.9 item 7) governs operator-managed secret
+    // files on the host filesystem, outside any credentials directory.
+    if credentials_dir.is_some_and(|dir| path.starts_with(dir)) {
+        return Ok(());
+    }
     let meta = std::fs::metadata(path)
         .map_err(|err| AppError::Config(format!("cannot stat {}: {err}", path.display())))?;
     let mode = meta.permissions().mode();
@@ -381,4 +394,40 @@ pub fn load_env_file(path: &Path) -> std::io::Result<usize> {
     }
     tracing::info!(file = %path.display(), loaded, "env file loaded");
     Ok(loaded)
+}
+
+#[cfg(test)]
+mod secret_permission_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_with_mode(path: &Path, mode: u32) {
+        std::fs::write(path, "x".repeat(64)).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn operator_managed_secret_files_still_require_0600() {
+        let dir = std::env::temp_dir().join("autq-perm-test-operator");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("audit-hmac.key");
+        write_with_mode(&path, 0o640);
+        let err = check_secret_permissions_in(&path, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("too permissive"), "got: {err}");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn systemd_credentials_are_exempt_from_the_0600_rule() {
+        let dir = std::env::temp_dir().join("autq-perm-test-credentials");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("audit-hmac-key");
+        write_with_mode(&path, 0o440);
+        check_secret_permissions_in(&path, Some(&dir)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
 }
