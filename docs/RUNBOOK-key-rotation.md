@@ -23,8 +23,9 @@ New-key-first, old-key-later. All steps are reversible until step 4.
    - `/.well-known/jwks.json` serves **both** kids (overlap window).
 
 3. **Wait out the overlap**: ≥ max(ID-token TTL, m2m access-token TTL) +
-   JWKS cache TTL + margin → **≥ 25 minutes** (5 min token TTL + 15 min
-   RP cache + margin). Relying parties revalidate by `ETag`, so caches
+   JWKS cache TTL + margin → **≥ 35 minutes** (15 min m2m access-token
+   TTL — the larger of the two, `M2M_TOKEN_TTL_CAP_SECS` — + 15 min RP
+   cache + margin). Relying parties revalidate by `ETag`, so caches
    refresh at most one revalidation after their `max-age`.
 
 4. **Retire** the old key:

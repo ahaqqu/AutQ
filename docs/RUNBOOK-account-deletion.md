@@ -66,11 +66,13 @@ retired `sub`** — never by email (D11: email is not an identifier).
 
 ## Retention sweep
 
-Expired tombstones (> 90 days) are dropped by the daily timer
-(`autq retention sweep` wired in V1's systemd timer; the op is
-`autq::store::deletions::sweep_expired_tombstones`). After the sweep, the
-Google subject is fully forgotten by AutQ — a return would be an entirely
-new identity, which is the intended §9.11 behavior.
+Expired tombstones (> 90 days) are dropped by the hourly in-process
+sweeper (`spawn_db_sweeper` in `src/routes/mod.rs`; the op is
+`autq::store::deletions::sweep_expired_tombstones`). There is no
+standalone timer: tombstones age out only while the service runs — after
+a restore, start the service and let a sweep tick elapse. After the
+sweep, the Google subject is fully forgotten by AutQ — a return would be
+an entirely new identity, which is the intended §9.11 behavior.
 
 ## Emergency variant: kill switch first, purge later
 

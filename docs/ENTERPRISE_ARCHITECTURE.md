@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft — for owner review |
+| Status | Adopted — A1–A10 implemented; Rev 2 deltas tracked in [docs/DECISIONS.md](DECISIONS.md) |
 | Supersedes | The **tech stack** of ahaqqu/AutQ#1 and T1–T7 (#2–#8). Supersedes **nothing else** — the identity intent is kept and re-derived below. |
 | Consistency | ahaqqu/DokumenQ `docs/DESIGN.md` (§2.2 trust model, §5 security invariants, §9 resolved decisions); ahaqqu/vps host patterns |
 | Scope | Design only. No implementation lives in this document. |
@@ -105,7 +105,7 @@ The owner has decided AutQ is **Rust**. Verdict per concern:
 | `offline_access` / refresh tokens out of scope | **Keep** out of scope (v1) | §7 (A6 notes it) |
 | Hono on Workers, D1, KV for JWKS cache, `kysely-d1`, `nodejs_compat`, `wrangler secret`, `wrangler.toml [env.staging]` | **Obsolete — replaced** | §4.2, §5, §7 (A7–A8) |
 | Better Auth as the auth framework | **Obsolete — replaced** by a minimal first-party OIDC core + public Rust crates | §4.3 |
-| "Files ≤ 300 lines, ≤ 5 direct deps" guardrail, Valibot boundary validation, Logger adapter, memory-D1 test seam, Schemathesis | **Keep the intent**, re-expressed in Rust (`garde`, `tracing`, `axum`-in-process tests; schema-fuzz is a staging concern, not v1) | §4.2, §7 |
+| "Files ≤ 300 lines, ≤ 5 direct deps" guardrail, Valibot boundary validation, Logger adapter, memory-D1 test seam, Schemathesis | **Keep the intent**, re-expressed in Rust (first-party validators, `tracing`, `axum`-in-process tests; schema-fuzz is a staging concern, not v1). The dep **count** half is superseded by AGENTS.md rule 8's grouping (24 direct deps at the A1–A10 cutover); the ≤300-line half now scopes to `src/` | §4.2, §7 |
 
 One thing the old stack got *right for its time* and that we deliberately keep in spirit:
 the relying party never trusts AutQ for anything except login — tokens are verified
@@ -135,14 +135,14 @@ identity-side mirror:
 
 | Concern | Crate (specific) | Why this one |
 |---|---|---|
-| HTTP layer | **`axum`** (+ `tower`, `tower-http`: trace, timeout, body limit) | The de-facto Rust async HTTP framework; tower middleware ecosystem matches the rate-limit/headers/timeout needs; `tower::ServiceExt::oneshot` gives in-process route tests (the old spec's `api.request` seam) |
+| HTTP layer | **`axum`** (+ `tower`, `tower-http`: trace; timeout/body-limit not wired in v1) | The de-facto Rust async HTTP framework; tower middleware ecosystem matches the rate-limit/headers needs; `tower::ServiceExt::oneshot` gives in-process route tests (the old spec's `api.request` seam) |
 | Async runtime | **`tokio`** (full) | axum's native runtime |
 | Database | **`sqlx`** with **SQLite** (WAL mode), compile-time-checked queries, `sqlx::migrate` | Matches DokumenQ's one-binary/one-disk self-containment and the vps rule that AutQ must not share KajianQ's Postgres cluster; query profile is tiny (point lookups); upgrade path: all DB access behind an internal store trait so a Postgres move is a reimplementation, not a rewrite |
 | JWT sign/verify | **`jsonwebtoken`** | Maintained standard; RS256 (and ES256) via `rsa`/`pkcs8`; JWKS JSON served with `serde_json` (the format is small and stable — no extra dependency warranted) |
 | Google upstream (AutQ is *Google's* client) | **`openidconnect`** (built on `oauth2`) | Battle-tested client-side OIDC: discovery, code exchange, ID-token validation against Google's JWKS; removes bespoke crypto from the one leg that talks to an external IdP |
 | SSO session | **`tower-sessions`** + SQLite store (or the same `sqlx` session table) | Public trusted session-management crate (project rule: use public trusted libraries for common logic like auth); server-side sessions → logout/revocation is a row delete, satisfying the "sign out ends the SSO session" story |
 | Password hashing (only if a local account path is ever added) | **`argon2`** | RustCrypto standard; **v1 has no password login — Google only**, per AutQ#1 |
-| Input validation | **`garde`** | The Valibot-at-every-boundary intent, Rust-side |
+| Input validation | first-party validators (`routes/admin_validate.rs`) | The Valibot-at-every-boundary intent, Rust-side, with zero extra deps — `garde`-shaped checks, no `garde` crate |
 | Logging | **`tracing`** + `tracing-subscriber` (JSON) | Structured JSON via the Logger-adapter intent |
 | Rate limiting | **`governor`** (in-process token bucket) | No Redis dependency; login/token endpoints per-IP + per-client; adequate at this scale (matches DokumenQ's per-app buckets) |
 | HTTP client (Google only) | **`reqwest`** with rustls | Static-binary friendly (no OpenSSL), TLS via system roots |
@@ -154,7 +154,7 @@ need), Keycloak-class systems (multi-person ops, not one-person ops).
 
 ### 4.3 OIDC provider approach: minimal first-party core (recommendation)
 
-**Recommendation: implement a minimal first-party OIDC core on axum** (~6 endpoints), using
+**Recommendation: implement a minimal first-party OIDC core on axum** (~5 endpoints), using
 `jsonwebtoken` for signing and `openidconnect` only for the Google leg.
 
 Endpoint surface (all of it; nothing else in v1):
@@ -165,8 +165,7 @@ Endpoint surface (all of it; nothing else in v1):
 | `GET /.well-known/jwks.json` | Public signing keys with `kid` |
 | `GET /authorize` | Authorization-code flow, PKCE **required** for all clients; unauthenticated → 302 to the login UI; already-authenticated → immediate 302 back (the SSO auto-complete from AutQ#1) |
 | `POST /token` | `authorization_code` (+PKCE verify) and `client_credentials` (service clients only) |
-| `GET /userinfo` | `sub`, `email`, `email_verified`, `name`, `picture` |
-| `GET /logout` (+ RP-initiated `id_token_hint`/`post_logout_redirect_uri`) | Ends the AutQ session; per the user story "sign out of AutQ ends the SSO session" |
+| `POST /logout` | Ends the AutQ SSO session (session id destroyed); per the user story "sign out of AutQ ends the SSO session". No `/userinfo` in v1 (D5: the ID token carries the identity); RP-initiated logout (`id_token_hint`/`post_logout_redirect_uri`) deferred — deltas live in [docs/DECISIONS.md](DECISIONS.md) |
 
 Rejected alternatives, with reasons:
 
@@ -281,11 +280,12 @@ before then (§6).
 users(id PK, sub UNIQUE, google_subject, email, email_verified, name, picture, created_at, updated_at)
 clients(id PK, client_id UNIQUE, kind 'rp'|'service', redirect_uris JSON, post_logout_uri,
         scopes JSON, audiences JSON, skip_consent, pkce_required, secret_hash, created_at, revoked_at)
-app_grants(subject, client_id, status, created_at, PRIMARY KEY(subject, client_id))
-sessions(id PK, user_id, created_at, expires_at, last_seen_at)          -- AutQ SSO session
-auth_codes(code_hash PK, client_id, redirect_uri, pkce_challenge, subject, scope, expires_at, consumed)
+app_grants(subject, client_id, status CHECK IN ('allow','denied'), created_at, PRIMARY KEY(subject, client_id))
+sessions — tower-sessions store table (opaque, created by SqliteStore::migrate())
+         + session_owners(session_id PK, user_id)                  -- AutQ SSO session
+auth_codes(code_hash PK, client_id, redirect_uri, pkce_challenge, subject, scope, nonce, expires_at, consumed, auth_time)
 oidc_keys(kid PK, alg, public_jwk JSON, not_before, not_after, retired_at)  -- private halves in 0600 key files
-audit_log(id, ts, actor, action, client_id, subject_tag, ip, result)    -- append-only, rows outlive everything
+audit_log(id, ts, actor, action, client_id, subject_tag, ip, result, detail) -- append-only, rows outlive everything
 schema_migrations(version, applied_at)
 ```
 
