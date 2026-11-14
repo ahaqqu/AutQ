@@ -110,12 +110,16 @@ try {
   check("autq.login_page_rendered", true, await page.title());
   await googleButton.click();
 
-  // Google staging login (selectors are Google's; adjust for interstitials).
+  // Google staging login (selectors are Google's stable ids; adjust for
+  // interstitials). The identifier field is type="text" id="identifierId"
+  // these days, and Google plants a hidden type="password" decoy
+  // (hiddenPassword) before the real one — id selectors are the only
+  // stable handle (found live in the staging Gate 3 run, 2026-11).
   await page.waitForURL(/accounts\.google\.com/, { timeout: 30_000 });
   check("google.reached", true);
-  await page.fill('input[type="email"]', GOOGLE_EMAIL);
+  await page.fill("#identifierId", GOOGLE_EMAIL);
   await page.keyboard.press("Enter");
-  await page.fill('input[type="password"]', GOOGLE_PASSWORD, { timeout: 30_000 });
+  await page.fill("#password", GOOGLE_PASSWORD, { timeout: 30_000 });
   await page.keyboard.press("Enter");
   await page.waitForURL((u) => !String(u).includes("accounts.google.com"), { timeout: 60_000 });
 } finally {
