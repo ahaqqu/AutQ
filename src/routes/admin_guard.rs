@@ -89,8 +89,6 @@ fn forbidden() -> Response {
 
 /// The admin peer extractor: ConnectInfo rides in request extensions
 /// (`into_make_service_with_connect_info` in production); absent → None.
-/// The admin peer extractor: ConnectInfo rides in request extensions
-/// (`into_make_service_with_connect_info` in production); absent → None.
 pub(super) type PeerInfo = Option<Extension<ConnectInfo<SocketAddr>>>;
 
 /// Audit a denied admin attempt (§4.9 item 5: failed validations are logged).

@@ -9,7 +9,7 @@ license = "MIT"
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["trace", "timeout"] }
+tower-http = { version = "0.6", features = ["trace"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "time", "migrate"] }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

@@ -44,7 +44,7 @@ fn main() {
     // outside any tracing subscriber and are not logging-rule violations.
 
     if let Some(path) = &cli.env_file {
-        if let Err(err) = config::load_env_file(path) {
+        if let Err(err) = autq::envfile::load_env_file(path) {
             eprintln!("autq: cannot read env file {}: {err}", path.display());
             std::process::exit(2);
         }
