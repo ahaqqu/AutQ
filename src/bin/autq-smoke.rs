@@ -210,10 +210,23 @@ async fn run(args: Args) {
     let challenge = b64url(&sha256(
         "smoke-verifier-smoke-verifier-smoke-verifier-smoke-01",
     ));
+    // The bounce fixture must be a REGISTERED (client_id, redirect_uri) pair:
+    // exact redirect match (§4.9 item 2) refuses unregistered redirects with a
+    // 400 before the login bounce is ever reached. Prefer the --client-id /
+    // --redirect-uri probe registration; the historical smoke-probe fixtures
+    // only work when registered verbatim.
+    let bounce_client = args
+        .client_id
+        .clone()
+        .unwrap_or_else(|| "smoke-probe".to_owned());
+    let bounce_redirect = args
+        .redirect_uri
+        .clone()
+        .unwrap_or_else(|| "https://smoke.invalid/callback".to_owned());
     let valid_params = format!(
         "response_type=code&client_id={}&redirect_uri={}&scope=openid&state=smoke-state-0000001&nonce=smoke-nonce-000001&code_challenge={challenge}&code_challenge_method=S256",
-        autq::util::percent_encode_component("smoke-probe"),
-        autq::util::percent_encode_component("https://smoke.invalid/callback"),
+        autq::util::percent_encode_component(&bounce_client),
+        autq::util::percent_encode_component(&bounce_redirect),
     );
     let bounce = client
         .get(format!("{base}/authorize?{valid_params}"))
