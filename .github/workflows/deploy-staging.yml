@@ -84,6 +84,11 @@ jobs:
           # autq.tar.gz. The mismatch shipped a stale pre-automation
           # tarball on 2026-11-15; the Gate 2 build-identity check caught
           # it (healthz served no "build" field after a "green" deploy).
+          # download-artifact does not preserve the exec bit (the same
+          # reason every gate job chmods autq-smoke): a non-executable
+          # service binary deployed as 203/EXEC crash-loop on 2026-11-15
+          # and the contract health-check rolled it back.
+          chmod +x autq
           tar -czf autq-staging.tar.gz -C . autq
           rsync -a autq-staging.tar.gz autq-staging-deploy:/srv/vps-incoming/
       - name: Deploy (deploy contract swaps the tree and health-checks)
