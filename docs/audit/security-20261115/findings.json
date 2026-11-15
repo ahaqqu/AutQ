@@ -1,0 +1,1604 @@
+[
+  {
+    "verdict": "confirmed",
+    "fingerprint": "autq-smoke.rs:silent-check-skip-on-transport-error",
+    "title": "autq-smoke promotion gate reports exit 0 while transient transport errors silently skip security-conformance checks",
+    "description": "The A8 staging promotion-gate prober (src/bin/autq-smoke.rs) schedules up to 14 checks and its documented contract is 'exit code 0 = all green (the promotion gate)'. Five of those checks — authorize.unknown_client_400, authorize.exact_redirect_match, authorize.pkce_plain_rejected, authorize.nonce_required, authorize.state_required — are recorded only inside bare `if let Ok(...)` / `if let Some(...)` arms with no error branch. If the HTTP request for one of these probes fails at the transport level (connection reset, timeout, mid-run restart), the Check is not pushed at all; finish() counts failures only among pushed checks and exits 0. A promotion run in which these live-deployment conformance properties were never verified is exit-code indistinguishable from a fully green run. Reproduced in the loopback-only sandbox: mock gate passes discovery/JWKS/bounce then closes /authorize connections #2-#6 without response, and the prober prints '9 checks, 0 failed' and exits 0.",
+    "root_cause": "Error arms of the probe-request sites are if-let-only: a transport failure drops the scheduled Check instead of recording a failed Check (autq-smoke.rs:273, :290/:299-306, :324), and the exit-code contract (:368-369) treats the absence of a check as success.",
+    "intended_behavior": "A promotion-gate prober must fail closed: every scheduled probe records either a pass or a failure, and the process exits nonzero whenever fewer checks ran than were scheduled, so a partially-executed gate can never be reported green.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/bin/autq-smoke.rs",
+        "line": 53,
+        "scope": "autq-smoke CLI (A8 promotion-gate prober)",
+        "description": "CI gate steps and the runbook invoke autq-smoke with --base-url/--client-id/--redirect-uri against staging; the process exit code is the deployment gate's only success signal."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/bin/autq-smoke.rs",
+        "line": 290,
+        "scope": "run! macro probe request",
+        "description": "run! maps the probe's send() result through .ok(): a transport error becomes None instead of a recorded failure."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/bin/autq-smoke.rs",
+        "line": 299,
+        "scope": "run! macro if-let (drives pkce_plain_rejected :332, nonce_required :338, state_required :346)",
+        "description": "Bare `if let Some((status, loc))` with no else branch: on a transport error none of the three parameter-conformance Checks is pushed."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/bin/autq-smoke.rs",
+        "line": 273,
+        "scope": "authorize.unknown_client_400 probe",
+        "description": "Bare `if let Ok(resp) = unknown` with no error arm: a transport failure silently drops the unknown-client rejection Check."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/bin/autq-smoke.rs",
+        "line": 324,
+        "scope": "authorize.exact_redirect_match probe",
+        "description": "Bare `if let Ok(resp) = resp` with no error arm: a transport failure silently drops the exact-redirect-match Check."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/bin/autq-smoke.rs",
+        "line": 369,
+        "scope": "finish() exit-code contract",
+        "description": "finish() counts failures only among pushed checks and std::process::exit(0) whenever failed==0, so dropped checks leave the gate green despite the docstring contract at :20 and the reduced 'N checks' stdout line."
+      },
+      {
+        "kind": "sink",
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 58,
+        "scope": "Gate 2 precondition — production promotion gate",
+        "description": "The promotion precondition runs ./autq-smoke bare; step success (exit code only, stdout never parsed) unblocks deploy-prod, so a silently reduced run promotes production as green."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/bin/autq-smoke.rs",
+        "line": 20,
+        "description": "Docstring contract: 'Exit code 0 = all green (the promotion gate).'"
+      },
+      {
+        "file": "src/bin/autq-smoke.rs",
+        "line": 273,
+        "description": "`if let Ok(resp) = unknown` — authorize.unknown_client_400 pushed only on transport success."
+      },
+      {
+        "file": "src/bin/autq-smoke.rs",
+        "line": 290,
+        "description": "run! macro `.send().await.ok()` maps transport Err to None."
+      },
+      {
+        "file": "src/bin/autq-smoke.rs",
+        "line": 299,
+        "description": "`if let Some((status, loc)) = resp` with no else — pkce_plain_rejected, nonce_required and state_required are all skipped on transport error."
+      },
+      {
+        "file": "src/bin/autq-smoke.rs",
+        "line": 324,
+        "description": "`if let Ok(resp) = resp` with no else — authorize.exact_redirect_match skipped on transport error."
+      },
+      {
+        "file": "src/bin/autq-smoke.rs",
+        "line": 258,
+        "description": "Contrast: the login-bounce probe does have a None arm pushing a failed authorize.reachable Check (discovery :97-104 and JWKS :202-206 likewise record failures), so exactly the five claimed conformance probes are skippable and discovery/JWKS/bounce are not."
+      },
+      {
+        "file": "src/bin/autq-smoke.rs",
+        "line": 368,
+        "description": "finish() prints '{checks.len()} checks, {failed} failed' but exits purely on failed==0 (:369); no minimum-count comparison anywhere."
+      },
+      {
+        "file": ".github/workflows/deploy-staging.yml",
+        "line": 93,
+        "description": "Gate 2 step runs ./autq-smoke bare on every main push; no stdout parsing, exit code is the sole gate signal."
+      },
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 58,
+        "description": "Promotion precondition re-runs the staging prober for the exact commit; same exit-code-only consumption (post-deploy prod gate at :108 identical)."
+      },
+      {
+        "file": "docs/DEPLOY.md",
+        "line": 79,
+        "description": "'live autq-smoke prober' is a §8 hard gate; 'A red gate blocks promotion' — the red/green signal is the exit code; no in-repo consumer compares check counts."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "environmental_dependency",
+        "description": "A transport-level fault (connection reset, timeout, mid-run restart/proxy hiccup) must hit the staging target after discovery/JWKS/the first authorize bounce have succeeded — uncommon but realistic during deploys or network hiccups; no attacker involvement required."
+      },
+      {
+        "kind": "system_configuration",
+        "description": "The prober must be invoked with --client-id/--redirect-uri (as all three CI gate steps do) so the probe-client block containing the skippable checks is active; the consumer must rely on the exit code only, which is how deploy-staging.yml and promote-prod.yml consume it."
+      },
+      {
+        "kind": "timing_dependency",
+        "description": "The fault must land within the seconds-long probe window, precisely while the five authorize probes execute."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "No attacker is needed: an operator or CI running the A8 promotion gate during a transient transport fault against staging receives exit code 0 with five security-conformance properties (unknown-client 400, exact redirect match, PKCE plain rejection, nonce required, state required) never verified against the live deployment; the reduced '9 checks' tally is printed but never compared by any gate consumer.",
+      "payloads": [
+        "mock HTTP gate on 127.0.0.1:8099: valid discovery JSON (issuer/RS256/S256/iss-flag, no userinfo), JWKS with ETag + Cache-Control max-age=900 and 304 on If-None-Match, one 302 /authorize bounce, then connection-close-without-response on /authorize #2-#6",
+        "target/debug/autq-smoke --base-url http://127.0.0.1:8099 --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback"
+      ],
+      "instructions": [
+        "rsync the repo into the sandbox scratch and hardlink the warm build artifacts (approved recipe, -j 2)",
+        "cargo build --offline --locked --bin autq-smoke inside unshare -rn (loopback-only netns, env -i, prlimit caps)",
+        "start the derived python3 mock gate on 127.0.0.1:8099 inside the same netns",
+        "run the built autq-smoke with --base-url http://127.0.0.1:8099 --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback and capture stdout plus $?"
+      ],
+      "observed_result": "9 checks, 0 failed and AUTQ_SMOKE_EXIT_CODE=0: the first nine probes (5 discovery, 3 JWKS incl. jwks.etag_304, login bounce) all PASS, while the five authorize-conformance probes hit transport-level connection closes and were silently dropped; the run is exit-code indistinguishable from a fully green 14/14 run. (Artifact: agents/v3-smoke-silent-skip/artifacts/check-output.txt.)"
+    },
+    "remediation": {
+      "strategy": "Make every probe record a Check on both outcomes: replace the bare if-let sites (:273, :324) and the run! macro's None case with match/else arms that push a failed Check on transport error, and additionally make finish() fail when checks.len() is below the scheduled total, so a partially-run gate can never exit 0.",
+      "code_changes": [
+        {
+          "file_name": "src/bin/autq-smoke.rs",
+          "fixed_code": "match unknown {\n    Ok(resp) => checks.push(Check { name: \"authorize.unknown_client_400\", ok: resp.status().as_u16() == 400, detail: format!(\"status={}\", resp.status()) }),\n    Err(err) => checks.push(Check { name: \"authorize.unknown_client_400\", ok: false, detail: err.to_string() }),\n}"
+        },
+        {
+          "file_name": "src/bin/autq-smoke.rs",
+          "fixed_code": "// run! macro: replace bare `if let Some` with match so transport errors record a failure\nmatch resp {\n    Some((status, loc)) => { /* existing push */ }\n    None => checks.push(Check { name: $name, ok: false, detail: \"request failed\".to_owned() }),\n}"
+        },
+        {
+          "file_name": "src/bin/autq-smoke.rs",
+          "fixed_code": "fn finish(checks: &[Check]) -> ! {\n    const SCHEDULED: usize = 14;\n    let mut failed = 0usize;\n    /* ... existing per-check loop ... */\n    if checks.len() < SCHEDULED {\n        eprintln!(\"{SCHEDULED} checks scheduled, only {} ran\", checks.len());\n        std::process::exit(1);\n    }\n    std::process::exit(if failed == 0 { 0 } else { 1 });\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Requires a transport-level fault against staging to land inside the seconds-long probe window after the early probes succeeded — uncommon but realistic during deploys, restarts, or proxy hiccups; no attacker involvement needed."
+      },
+      "impact": {
+        "score": "low",
+        "reason": "Degrades deployment-gate assurance only: five live-conformance properties can go unverified under a green exit code; no protocol boundary is crossed and no identity or secret is exposed (repo-side Gate 1 still tests those properties in-process, though not against the deployed staging binary)."
+      },
+      "overall_severity": "low"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Every cited line was re-verified in source (one citation corrected: the exit-code contract sentence is at :20, not :22), the exit-code-only consumption was confirmed across both workflow files and the deploy docs, and the failure mode was independently reproduced in the approved loopback-only sandbox with exit 0 and a 9-of-14 tally."
+    }
+  },
+  {
+    "verdict": "rejected",
+    "fingerprint": "nginx:ingress-port-drift-8080-8081-vs-8090-8091-staging-vhost-absent",
+    "title": "Deploy/ drafts show ports 8080/8081 and no staging vhost — installed ingress is 8090/8091 with a fully hardened staging vhost (REJECTED during validation)",
+    "description": "The candidate claimed the deployed ingress was unobservable: the AutQ repo's nginx draft proxies to 127.0.0.1:8080, its staging env draft uses 8081 and /etc/autq/secrets-staging paths, and deploy/ contains no staging vhost — raising the possibility that the live staging ingress was absent, on drifted ports, or lacked the production vhost's controls.",
+    "claimed_root_cause": "Drift between AutQ's deploy/ drafts (8080/8081, no staging vhost, /etc/autq/secrets-staging/ secret paths) and the installed nginx/env/systemd truth, leaving the staging ingress effectively unreviewable or unhardened to anyone relying on the drafts.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "deploy/nginx/autq.conf",
+        "line": 35,
+        "scope": "draft ingress",
+        "description": "The draft vhost proxies public autq.ahaqqu.com traffic to 127.0.0.1:8080; its staging env draft (deploy/env/autq-staging.env.example:12) uses 127.0.0.1:8081 and deploy/ contains no staging vhost at all, while the staging unit draft loads credentials from /etc/autq/secrets-staging/ (deploy/systemd/autq-staging.service:23-26)."
+      },
+      {
+        "kind": "propagation",
+        "file": "vps-repo/autq-staging/nginx/autq-staging.conf",
+        "line": 38,
+        "scope": "installed staging ingress (deployment truth)",
+        "description": "The installed staging vhost (server_name autq-staging.ahaqqu.com; manifest row autq-staging/manifest:45-46 installs and symlinks it) proxies 443 traffic to 127.0.0.1:8091 and implements every production-draft control: /internal/ 404 seal (:33-35), XFF overwrite (:40), client_max_body_size 64k (:28), HSTS/nosniff/X-Frame-Options DENY (:24-26), TLSv1.2/1.3 (:18) and a unique ssl_session_cache (:22)."
+      },
+      {
+        "kind": "sink",
+        "file": "docs/DEPLOY.md",
+        "line": 7,
+        "scope": "documentation authority",
+        "description": "AutQ's own docs pin the real topology — production loopback 8090, staging loopback 8091 (DEPLOY.md:3-5; STAGING.md:25) — and designate the vps repo as the installed host truth with deploy/ as 'the original drafts' (:7-9); the installed env/secret paths (/etc/autq-staging/autq-staging.env, /etc/autq-staging/secrets/) match the docs, not the drafts."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "vps-repo/autq/nginx/autq.conf",
+        "line": 42,
+        "description": "Installed production vhost: proxy_pass http://127.0.0.1:8090 for autq.ahaqqu.com (:19), 443/80 listeners — matching docs/DEPLOY.md, not the draft's 8080."
+      },
+      {
+        "file": "vps-repo/autq-staging/nginx/autq-staging.conf",
+        "line": 38,
+        "description": "An installed staging vhost EXISTS and proxies 127.0.0.1:8091 for autq-staging.ahaqqu.com with the complete prod-draft control set (404 /internal/ seal :33-35, XFF overwrite :40, 64k body cap :28, HSTS/nosniff/DENY :24-26, TLS1.2/1.3 :18)."
+      },
+      {
+        "file": "vps-repo/autq/env/autq.env.example",
+        "line": 27,
+        "description": "Installed env example: AUTQ_LISTEN=127.0.0.1:8090; the staging twin sets 127.0.0.1:8091 and its comment states 8080/8081 are DokumenQ's ports — the origin of the stale draft values (dokumenq/nginx/dokumenq.conf:87 proxies 8080; dokumenq/bootstrap.sh:266 uses the 8081 admin listener)."
+      },
+      {
+        "file": "vps-repo/autq-staging/systemd/autq-staging.service",
+        "line": 23,
+        "description": "Installed unit reads EnvironmentFile=/etc/autq-staging/autq-staging.env and loads credentials from /etc/autq-staging/secrets/ — matching AutQ docs/DEPLOY.md:20-21, refuting the drafts' /etc/autq/autq-staging.env and /etc/autq/secrets-staging/ paths."
+      },
+      {
+        "file": "vps-repo/autq-staging/manifest",
+        "line": 45,
+        "description": "The applier installs and enables the staging vhost, unit, deploy contract and sudoers — the staging ingress is a reviewed, applier-managed artifact of the designated installed-truth repo, not an unreviewable hand-edit."
+      },
+      {
+        "file": "docs/STAGING.md",
+        "line": 25,
+        "description": "The staging gate docs reference the live staging instance as 'port 8091 upstream' — consistent with the installed truth and inconsistent with the stale 8081 draft."
+      }
+    ],
+    "reason": "The deployment truth matches the docs everywhere the drafts drifted, refuting the finding's trace and impact. The installed production vhost serves autq.ahaqqu.com on 443/80 and proxies to 127.0.0.1:8090; an installed staging vhost serves autq-staging.ahaqqu.com on 443/80 and proxies to 127.0.0.1:8091 with EVERY production-draft control implemented (404 /internal/ seal, X-Forwarded-For $remote_addr overwrite, client_max_body_size 64k, HSTS + nosniff + X-Frame-Options DENY, TLSv1.2/1.3, unique ssl_session_cache); installed env/secret paths are /etc/autq-staging/autq-staging.env and /etc/autq-staging/secrets/, exactly as AutQ docs/DEPLOY.md:20-21 documents and contrary to the drafts' /etc/autq/secrets-staging/ shape. The 8080/8081 draft values are DokumenQ's reserved ports, i.e. pre-provisioning placeholders. The only repo-local fact that survives is that AutQ's deploy/ lacks the staging vhost and carries stale ports — but docs/DEPLOY.md:7-9 explicitly labels deploy/ 'the original drafts' and designates the vps repo as installed truth, nothing in either repo's tooling applies the drafts, and the staging ingress is fully reviewable where it is actually managed. That is documentation hygiene in the superseded drafts, not a security defect of the AutQ target, so the candidate is rejected."
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "promote-prod.yml:gate2-precondition-not-bound-to-promoted-artifact",
+    "title": "Promotion Gate 2 validates the remote staging deployment, not the artifact being promoted — a green gate authorizes any binary",
+    "description": "promote-prod.yml builds the workflow_dispatch ref into artifact autq-binaries, then gate-2-precondition runs that artifact's autq-smoke against https://autq-staging.ahaqqu.com — a server whose running build is whatever deploy-staging.yml last deployed from main, structurally unrelated to the ref being promoted. No step compares staging's running build to the artifact, and no mechanism to do so exists: autq-smoke's complete parameter surface is --base-url/--client-id/--redirect-uri (verified via --help) and the application serves no build-identity surface anywhere in its route table (healthz answers {status, db} only). The hard §8 gate therefore authorizes any artifact, including one from a ref never deployed to staging. The prober BINARY does come from the promoted tree (the kernel of truth in the workflow comment), but the SERVER it interrogates never is. The same identity-blind shape makes deploy-staging.yml's post-deploy gate unable to confirm the new build actually went live.",
+    "root_cause": "The promotion precondition tests a remote deployment whose build identity is never bound to the artifact being authorized; neither the app nor the prober exposes any build-identity surface (version/commit endpoint or expected-build parameter) that could make that binding.",
+    "intended_behavior": "A promotion precondition must generate evidence about the exact artifact it authorizes: the binary should expose its build identity (e.g., a commit stamped at build time surfaced in /healthz or a dedicated endpoint), the prober should accept an --expected-build parameter and fail closed on mismatch, and the workflow should compare staging's running build identity to the artifact before deploy-prod runs.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 19,
+        "scope": "workflow_dispatch trigger of the production promotion workflow",
+        "description": "workflow_dispatch with no ref restriction; the header comment (line 9) advertises dispatching any ref via `gh workflow run promote-prod --ref <commit-or-main>`, and the build job (line 36) builds whatever ref is dispatched into artifact autq-binaries."
+      },
+      {
+        "kind": "propagation",
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 58,
+        "scope": "gate-2-precondition job — the §8 hard gate",
+        "description": "The job downloads the dispatch-ref artifact and runs its autq-smoke with --base-url https://autq-staging.ahaqqu.com (line 59): the entity tested is the remote staging deployment, whose build identity is never compared to the artifact; the prober has no parameter that could express such a comparison."
+      },
+      {
+        "kind": "propagation",
+        "file": ".github/workflows/deploy-staging.yml",
+        "line": 19,
+        "scope": "staging deploy trigger",
+        "description": "paths-ignore skips staging deploys for docs/**, **.md, .agents/**, scripts/** pushes and any failed staging run leaves the old build live, so staging's running build can diverge from the ref being promoted; deploy-staging.yml:90-96 shows the same identity-blind gate shape post-deploy."
+      },
+      {
+        "kind": "sink",
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 95,
+        "scope": "deploy-prod job — privileged deployment to production",
+        "description": "Gated only by the non-binding gate result, deploy-prod tars the artifact's autq binary and installs it into production via `ssh autq-deploy 'sudo -n /usr/local/sbin/vps-deploy autq'` — an artifact that the workflow never executed or identity-checked anywhere."
+      }
+    ],
+    "evidence": [
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 5,
+        "description": "Workflow comment claims the prober is re-run 'against STAGING for the exact commit being promoted' — an exact-commit binding that no step or mechanism in the repo implements."
+      },
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 59,
+        "description": "Gate 2 probes the remote URL https://autq-staging.ahaqqu.com; within the run the artifact identity build→gate→deploy is consistent (same autq-binaries), but the gate verdict is produced by a server outside the run."
+      },
+      {
+        "file": "src/bin/autq-smoke.rs",
+        "line": 35,
+        "description": "struct Args holds only base_url, client_id, redirect_uri — the prober cannot express an expected build, version, or digest; --help output (captured in the promoted check-output artifact) confirms this is the complete surface."
+      },
+      {
+        "file": "src/routes/mod.rs",
+        "line": 41,
+        "description": "Complete route table (lines 40-66): /healthz, /, /login*, /logout, /authorize, /token, /.well-known/*, /internal/admin/* — no build-identity/version surface exists for any gate to interrogate."
+      },
+      {
+        "file": "src/routes/health.rs",
+        "line": 20,
+        "description": "healthz responds {\"status\":\"ok\",\"db\":true} only — no commit/version field; a repo-wide search for version/commit/sha/digest surfaces in src/ and .github/workflows/ found none."
+      },
+      {
+        "file": ".github/workflows/deploy-staging.yml",
+        "line": 90,
+        "description": "Post-deploy Gate 2 has the same shape (artifact's prober vs remote staging URL), so it too cannot confirm the just-installed build went live rather than any conformant server."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "authorization_role",
+        "description": "Converting non-bindingness into a prod compromise needs an actor with GitHub repo write deliberately dispatching a non-staged ref (workflow_dispatch requires write access); the workflow itself documents that no hosted approval layer exists (required-reviewers environment rules need a paid plan for private repos, promote-prod.yml:2-3). The defect's existence is invariant to any hosted configuration — reviewers would still approve a gate that tested the wrong entity."
+      },
+      {
+        "kind": "data_state",
+        "description": "The non-adversarial path needs staging's running build to differ from the promoted ref — a failed staging deploy or a ref never deployed — coinciding with an operator promoting that lagging ref; paths-ignore alone cannot cause binary divergence (docs-only pushes do not change the binary)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "An actor with repo write dispatches promote-prod on a ref that was never deployed to staging (or any divergent build ships after staging deploy failure); gate-2-precondition interrogates the remote staging server and returns green independently of the artifact, unblocking deploy-prod to install that artifact into the production identity provider. By construction the gate's verdict carries no information about the artifact: demonstrated locally, the built prober returns exit 0 / 14 checks 0 failed against an arbitrary canned-response server that is not any AutQ binary, and its verdict is invariant across different mock server identities.",
+      "payloads": [
+        "scratch mock_gate2_server.py — python3 ThreadingHTTPServer on 127.0.0.1:18080 serving responses derived line-by-line from src/bin/autq-smoke.rs: discovery doc (issuer==base, [\"RS256\"], S256, iss_parameter=true, no userinfo_endpoint), JWKS with kid + ETag + Cache-Control max-age=900 + If-None-Match→304, /authorize behaviors (302 /login?continue=%2Fauthorize bounce; 400 unknown client; 400 redirect prefix; 302 error=invalid_request for plain/missing-nonce/missing-state); MOCK_KID varies the mock identity (build-A/build-B)",
+        "target/debug/autq-smoke --base-url http://127.0.0.1:18080 --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback — the exact invocation shape of promote-prod.yml:58-61 and deploy-staging.yml:93-96, against loopback only"
+      ],
+      "instructions": [
+        "rsync the repo into scratch (excluding target/target-docker/data/.zcode), hardlink the warm cargo artifacts, build: cargo build --offline --locked --bin autq-smoke -j 2 inside unshare -rn (loopback only, env -i, prlimit caps)",
+        "run the canned mock + autq-smoke inside unshare -rn with prlimit caps; never contact autq-staging.ahaqqu.com — loopback only",
+        "capture the full transcript (5804 bytes, promoted artifact)"
+      ],
+      "observed_result": "autq-smoke --help lists only --base-url/--client-id/--redirect-uri (no expected-build parameter). Both runs returned 'PASS' for all 14 checks, '14 checks, 0 failed', prober_exit=0 — against a canned non-AutQ python server on 127.0.0.1:18080, identical outcome under two different mock identities (kid smoke-mock-kid-build-A / build-B, ETags -A/-B). The gate result is by construction independent of the tested server's build identity; in the workflow the tested server is remote staging and the authorized artifact is the dispatch-ref binary. (Artifact: agents/v3-gate2-binding/artifacts/check-output.txt.)"
+    },
+    "remediation": {
+      "strategy": "Bind the gate verdict to the promoted artifact through a build-identity surface: stamp a build commit into the binary, expose it over an unauthenticated endpoint, add an expected-build check to the prober that fails closed on mismatch, and wire the exact commit through both workflows' prober invocations.",
+      "code_changes": [
+        {
+          "file_name": "src/routes/health.rs",
+          "fixed_code": "Json(json!({ \"status\": \"ok\", \"db\": true, \"build\": option_env!(\"AUTQ_BUILD_COMMIT\").unwrap_or(\"unknown\") })) — /healthz carries the build identity (fail-closed 'unknown' when unset)"
+        },
+        {
+          "file_name": "src/bin/autq-smoke.rs",
+          "fixed_code": "#[arg(long)] expected_build: Option<String>, plus a check: when set, GET {base}/healthz and require body[\"build\"] == expected_build, failing the gate (exit 1) on mismatch or absent field"
+        },
+        {
+          "file_name": ".github/workflows/promote-prod.yml",
+          "fixed_code": "In the build job: `export AUTQ_BUILD_COMMIT=$(git rev-parse HEAD)` before cargo build; in gate-2-precondition and gate-2-prod: append `--expected-build <that commit>` to ./autq-smoke; same export + flag in deploy-staging.yml"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Every conversion to compromise requires elevated access or failure coincidence: an actor already holding repo write deliberately dispatching a never-deployed ref (the sibling candidate covers dispatch being the sole approval), or a failed/skipped staging deploy coinciding with promotion of the lagging ref; the normal honest flow (promoting main right after its green staging deploy) leaves the artifact effectively equal to staging's tested build."
+      },
+      "impact": {
+        "score": "high",
+        "reason": "If exploited, the §8 hard gate authorizes an arbitrary, never-staging-validated binary for the production identity provider — worst case a backdoored build signing fleet-wide RS256 tokens — and the gate even executes the artifact's own prober, so a crafted ref controls its own gate logic."
+      },
+      "overall_severity": "low"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Every cited line verified against source b4b03a2; the handoff is complete in source (build → same-run artifact → gate against remote staging → deploy installs artifact) with no binding mechanism anywhere (prober Args, route table, workflows, box contract per docs); non-bindingness demonstrated by construction in the loopback-only sandbox exactly as proposed, without inferring a stronger result."
+    }
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "promote-prod.yml:workflow-dispatch-is-sole-prod-approval",
+    "title": "Production promotion has no approval gate beyond a single workflow_dispatch, dispatchable on any ref",
+    "description": "promote-prod.yml documents that the manual dispatch IS the approval (header :1-3: required-reviewers environment rules need a paid plan for private repos) and advertises dispatch on arbitrary refs (:9, `gh workflow run promote-prod --ref <commit-or-main>`). The workflow defines no environment, no reviewers, and no ref restriction; `permissions: contents: read` (:25-26) scopes the token, it is not dispatch authorization. GitHub's workflow_dispatch requires repository write access, so the actor set is any write-capable account (collaborator or team member with write or higher), not only maintainers: a single compromised or mistaken write-capable account can reach production with no second-person review in-repo. The only in-repo precondition is the Gate 2 staging prober (health check, not an approval) plus concurrency serialization; that precondition's artifact binding is the separate confirmed candidate (promote-prod.yml:gate2-precondition-not-bound-to-promoted-artifact). Whether hosted repository settings (branch protection, rulesets, environments, role assignments) add friction is GitHub-side fact, unobservable from source.",
+    "claimed_root_cause": "The production release boundary relies on a workflow_dispatch with no environment, no required reviewers, and no ref constraint as its sole in-repo authorization, because the technical approval mechanism (environment protection rules) was reportedly unavailable on the hosting plan for private repos; no compensating in-repo approval control exists (no CODEOWNERS, no `if:` ref guards, no environment key anywhere in the workflow).",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 19,
+        "scope": "ci/github-actions production release workflow",
+        "description": "`on: workflow_dispatch:` with no branches/tags filter, no inputs, and no environment: any account holding repository write access can start the production pipeline against any ref (advertised at :9 as `--ref <commit-or-main>`); the trigger itself is the only authorization event."
+      },
+      {
+        "kind": "propagation",
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 65,
+        "scope": "deploy-prod job wiring",
+        "description": "`deploy-prod` job `needs: [build, gate-2-precondition]` with no `environment:` key and no `if:` ref guard anywhere in the file; the only dependency between dispatch and production is the technical Gate 2 staging prober (a health gate, not an approval)."
+      },
+      {
+        "kind": "sink",
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 95,
+        "scope": "production deploy step",
+        "description": "`run: ssh autq-deploy 'sudo -n /usr/local/sbin/vps-deploy autq'` swaps the production tree on the box using the AUTQ_DEPLOY_KEY secret; the single dispatch is the sole human authorization preceding this sink."
+      }
+    ],
+    "evidence": [
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 1,
+        "description": "Header comment: 'the manual dispatch IS the approval (required-reviewers environment rules need a paid plan for private repos)' — the absence of an approval mechanism is by design, with the plan limitation as stated cause."
+      },
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 19,
+        "description": "Bare `workflow_dispatch:` trigger: no ref/tag filter, no inputs, no environment; grep over the file shows zero `if:` conditionals and zero non-comment `environment`/`reviewer` keys."
+      },
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 26,
+        "description": "`permissions: contents: read` — scopes the GITHUB_TOKEN for the run; it constrains what the workflow token can do, not who may dispatch."
+      },
+      {
+        "file": ".github",
+        "line": 2,
+        "description": "The .github/ tree contains only workflows/ (ci.yml, deploy-staging.yml, promote-prod.yml); no CODEOWNERS or any other approval config exists in-repo."
+      },
+      {
+        "file": "docs/STAGING.md",
+        "line": 34,
+        "description": "The runbook's promotion gate ('No promotion without all three green') lists three technical/health gates (cargo test, staging prober, attended smoke login); no second-person approval step exists anywhere in the in-repo release documentation. (The alternative manual path at :45, `vps-deploy autq`, additionally requires box-level SSH+sudo, i.e. a separate stronger credential — it is not part of this actor set.)"
+      }
+    ],
+    "blockers": [
+      "Actor set: which accounts/teams hold repository write access (the minimum role for workflow_dispatch) and any org-level workflow-run restrictions — GitHub-side repository/organization settings, not in source.",
+      "Hosted branch controls: whether branch protection or rulesets on main require pull-request review or otherwise restrict dispatch refs — configured only in GitHub Settings, unobservable from source.",
+      "Plan entitlement: whether the current GitHub plan still lacks environment required-reviewers for private repos, as the workflow header claims — account/billing state, not in source."
+    ],
+    "validation_plan": {
+      "local": "Source render only (performed; artifact check-output.txt records the inspection): full re-read plus key grep of .github/workflows/promote-prod.yml confirms bare workflow_dispatch at :19, no environment key, no if: ref guards, permissions block :25-26; .github/ has no CODEOWNERS; docs/STAGING.md:32-45 documents only technical gates. Workflow YAML is not locally executable — nothing further is locally checkable.",
+      "deployment": "Owner observes GitHub Settings non-destructively: (a) enumerate who has write-or-higher access (the dispatch actor set); (b) check branch protection/rulesets on main for required review or workflow-ref restrictions; (c) check whether the plan supports environment required-reviewers. Then add the smallest compensating control: restrict dispatch to main (an `if: github.ref == 'refs/heads/main'` guard on deploy-prod plus branch protection on main) together with a required green deploy-staging run for the same SHA, or attach `environment: production` with required reviewers if the plan allows."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "ratelimit.rs:Limiters:keyed-state-never-pruned",
+    "title": "Rate-limiter keyed state retains one permanent entry per distinct client key with no in-process pruning",
+    "description": "The rate limiters are governor 0.10.4 keyed DashMapStateStore instances whose bucket key is 'scope:client-ip' (src/ratelimit.rs:172). governor creates a state entry for every key on first sight (registry source state/keyed/dashmap.rs:30) and keeps every entry until the application calls the manual housekeeping API retain_recent()/shrink_to_fit() — its own docs state 'the set of retained keys retained grows' (state/keyed.rs:217). No code path in AutQ's src or tests calls either API (grep: zero matches), so every distinct source address that reaches a limited route adds a permanent in-process entry until restart. A client with IPv6 source diversity or a multi-source flood mints unbounded distinct keys with one trivial admitted request each — fresh keys always pass their fresh quota, so the growth itself is never throttled by the limiter — growing the single IdP process's memory without bound. Recovery is process restart only. The author pruned exactly this class of keyed growth in the adjacent deny_audit_gate map (AUDIT_GATE_MAX_KEYS=4096, src/ratelimit.rs:133 with retain at :145-147) but not in the governor stores. Reproduced locally in the approved sandbox: with the exact production limiter shape (KeyedLimiter type alias via RateLimiter::keyed), 1000 distinct keys yielded len()==1000, still 1000 after the 1s window expired, and 0 only after the manual retain_recent() that src never calls. Containment: the installed units' MemoryMax (the systemd draft carries MemoryMax=256M at deploy/systemd/autq.service:48 with Restart=on-failure/RestartSec=2 at :19-20) converts sustained unbounded growth into recurring kill+restart cycles of the fleet-wide SSO IdP rather than host OOM; a restart clears the store, and growth resumes while the flood continues.",
+    "root_cause": "Limiters::new (src/ratelimit.rs:90-103, keyed construction at :98) builds four governor keyed RateLimiters once at boot (src/state.rs:52) and no code path in src or tests ever invokes retain_recent/shrink_to_fit, while keys are attacker-influenceable dimensions ((scope, client IP) from peer or trusted-XFF at src/ratelimit.rs:112-126, formatted at :171-172) with unbounded cardinality: the nginx draft exposes dual-stack listeners ([::]:443, deploy/nginx/autq.conf:7) with no limit_req/limit_conn, so distinct source addresses are unbounded.",
+    "intended_behavior": "Keyed rate-limiter state must be bounded like the adjacent deny_audit_gate map: governor's manual housekeeping (retain_recent/shrink_to_fit) invoked periodically from the existing sweeper infrastructure, and/or a max-keys cap analogous to AUDIT_GATE_MAX_KEYS, so the (scope, client-ip) key space cannot grow process memory without limit.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/routes/mod.rs",
+        "line": 70,
+        "scope": "anonymous HTTP via rate_limit middleware (all routes)",
+        "description": "Unauthenticated requests to the limited routes (GET /authorize, POST /token, GET /login/google, GET /.well-known/jwks.json per Scope::classify) enter the rate_limit middleware layered on the router; no authentication is required."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/ratelimit.rs",
+        "line": 112,
+        "scope": "bucket_ip key dimension",
+        "description": "bucket_ip derives the key dimension from the socket peer, except a loopback peer's first X-Forwarded-For value; distinct source addresses yield distinct values with no cardinality bound."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/ratelimit.rs",
+        "line": 172,
+        "scope": "bucket key construction",
+        "description": "key = format!(\"{}:{client_ip}\", scope.name()) — an unbounded-cardinality key space fed directly into the keyed limiter."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/ratelimit.rs",
+        "line": 176,
+        "scope": "governor keyed store entry creation",
+        "description": "limiter.check_key(&key) reaches governor's measure_and_replace, which does entry(key.clone()).or_default() (governor-0.10.4/src/state/keyed/dashmap.rs:30) — one permanent entry per unseen key; each fresh key has a full quota (defaults 20/s authorize/token, 5/s login, 50/s jwks, src/config.rs:31-35) so distinct-key floods are admitted, not throttled."
+      },
+      {
+        "kind": "sink",
+        "file": "src/state.rs",
+        "line": 52,
+        "scope": "process-lifetime retention, no prune path",
+        "description": "Limiters::new runs once in AppState::new and the stores live for the process lifetime; no retain_recent/shrink_to_fit call site exists anywhere in src (grep zero matches) and the hourly sweepers (src/routes/mod.rs:85-115) cover only DB rows — entries accumulate unboundedly until process restart (draft containment: MemoryMax=256M kill + Restart=on-failure, deploy/systemd/autq.service:48,19-20)."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "Cargo.lock",
+        "line": 1088,
+        "description": "governor pinned at 0.10.4 (registry source, checksum-pinned)."
+      },
+      {
+        "file": "governor-0.10.4/src/state/keyed/dashmap.rs",
+        "line": 30,
+        "description": "measure_and_replace: entry(key.clone()).or_default() — a state entry is created for every key ever checked and never removed automatically (registry cache under the run-1 sandbox cargo-home)."
+      },
+      {
+        "file": "governor-0.10.4/src/state/keyed/dashmap.rs",
+        "line": 64,
+        "description": "impl ShrinkableKeyedStateStore<K> for DashMapStateStore<K, S> — the production store exposes retain_recent/shrink_to_fit/len, all manual-only."
+      },
+      {
+        "file": "governor-0.10.4/src/state/keyed.rs",
+        "line": 251,
+        "description": "pub fn len() on the outer RateLimiter (bound: S: ShrinkableKeyedStateStore) — used by the reproduction; retain_recent at :232; doc 'the set of retained keys retained grows' at :217."
+      },
+      {
+        "file": "src/ratelimit.rs",
+        "line": 98,
+        "description": "RateLimiter::keyed construction in Limiters::new; grep for retain_recent|shrink_to_fit|Shrinkable across src/ and tests/ returns zero matches (exit 1) — no pruning call site exists."
+      },
+      {
+        "file": "src/ratelimit.rs",
+        "line": 133,
+        "description": "Contrast: AUDIT_GATE_MAX_KEYS=4096 with len-check and retain at :145-147 bounds the adjacent deny_audit_gate map, showing the intended discipline the governor stores were not given."
+      },
+      {
+        "file": "deploy/nginx/autq.conf",
+        "line": 7,
+        "description": "Draft vhost accepts dual-stack clients ([::]:443 at :7); installed vhosts (external ahaqqu/vps repo, verified during validation) listen 443/80 on both stacks with no limit_req/limit_conn — distinct source addresses are unbounded for an IPv6-capable attacker even with the XFF overwrite in place."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "network_routing",
+        "description": "Growth requires many distinct key values: an IPv6-capable source (or distributed/botnet sources). A single honest IPv4 client is bounded to one key per scope. Under the deployed ingress (installed vhosts overwrite X-Forwarded-For with $remote_addr) keys are real client addresses, not attacker-chosen strings; the append-XFF contingency was refuted during validation (rejected fingerprint ratelimit.rs:bucket_ip:XFF-one-hop-trust)."
+      },
+      {
+        "kind": "system_configuration",
+        "description": "Containment: the systemd draft caps the unit at MemoryMax=256M with Restart=on-failure/RestartSec=2, so sustained unbounded growth manifests as recurring process kill+restart (fleet-wide SSO outage windows) rather than host OOM; installed host truth (external ahaqqu/vps repo) carries UMask/sandbox equivalents and is reviewed during validation."
+      },
+      {
+        "kind": "data_state",
+        "description": "Retention is in-process: entries persist for the process lifetime even long after their quota windows expire; a restart clears the store (resets the leak), and growth resumes for as long as distinct-key traffic continues. Legitimate traffic alone also grows the map slowly (one entry per distinct IP ever seen, never freed)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "An anonymous Internet client with access to many source addresses sends one cheap request per distinct address to any limited route (e.g. GET /.well-known/jwks.json). Each request uses a distinct bucket key that has a fresh full quota, so the limiter admits it (429s only repeat keys, never new ones), and governor permanently stores one entry for it; nothing in the app, the sweepers, or the ingress bounds key cardinality. Memory of the single fleet IdP climbs until the MemoryMax kill forces a restart; repeating the flood keeps the IdP in a restart loop.",
+      "payloads": [
+        "GET /.well-known/jwks.json from each of N distinct source addresses (IPv6 /64-style enumeration) through https://autq.ahaqqu.com — one admitted request per key",
+        "GET /authorize or POST /token from distinct source addresses — same retention effect at 20/s default per-key quota",
+        "Verification payload (in-process, production limiter shape): RateLimiter::keyed(Quota::per_second(1)).check_key(&\"authorize:2001:db8:0:<i>::1\") for i in 0..1000"
+      ],
+      "instructions": [
+        "Reproduce the store-level effect in the approved sandbox: rsync the repo to scratch, add the #[cfg(test)] test governor_keyed_state_never_prunes_expired_keys from the promoted check-output artifact into the existing tests module of scratch src/ratelimit.rs, and run cargo test --offline --locked --lib -j 2 under the approved unshare -rn / env -i / prlimit recipe.",
+        "The test builds the exact production type (KeyedLimiter alias: RateLimiter<String, DashMapStateStore<String>, DefaultClock> via RateLimiter::keyed), checks 1000 distinct keys, asserts len()==1000, sleeps past the 1s window and asserts len() is still 1000 (no automatic pruning), then calls retain_recent() after the ~2s prunability point and asserts len()==0 (manual housekeeping is the only pruning path and src never calls it).",
+        "At HTTP level the effect follows directly from the middleware path: each distinct-key request admitted at src/ratelimit.rs:176 creates one permanent store entry; no HTTP flood was executed against any deployed or shared endpoint."
+      ],
+      "observed_result": "Run 2 (green, exit 0): 1000 distinct keys -> limiter.len() == 1000; after sleeping 1.5s (window expired, no housekeeping) -> len() still 1000; after total 2.6s sleep plus one manual limiter.retain_recent() -> len() == 0. Run 1 additionally demonstrated retention passes exactly at now >= TAT + gcra.t() (~2s for per_second(1)). Full commands, limits, outputs, and the added test text are captured in agents/v3-limiter-prune/artifacts/check-output.txt."
+    },
+    "remediation": {
+      "strategy": "Bound the keyed state the way deny_audit_gate already is: invoke governor's manual housekeeping periodically and add a hard max-keys cap. Wire retain_recent()+shrink_to_fit() over all four scope limiters into the existing hourly sweeper (src/routes/mod.rs:85-115) or a dedicated task; additionally replace the store when its key count exceeds a constant (e.g. LIMITER_MAX_KEYS) to bound even a flood that keeps keys 'recent'. Store keys as std::net::IpAddr rather than String to shrink each entry.",
+      "code_changes": [
+        {
+          "file_name": "src/ratelimit.rs",
+          "fixed_code": "impl Limiters {\n    /// Hourly housekeeping: drop keys whose state is indistinguishable from\n    /// fresh and shrink capacity. Also called on a `LIMITER_MAX_KEYS` breach\n    /// to cap even a distinct-key flood, mirroring AUDIT_GATE_MAX_KEYS.\n    pub fn prune_all(&self) {\n        for limiter in self.inner.values() {\n            limiter.retain_recent();\n            limiter.shrink_to_fit();\n        }\n    }\n} // then call state.limiters.prune_all() from the sweeper loop in src/routes/mod.rs"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "Requires many distinct source addresses — trivial for one IPv6 host or a small botnet and unthrottled by design (fresh keys always pass), but not achievable from a single IPv4 address; no authentication or interaction needed. Attacker-chosen keys would additionally require an append-style XFF deployment, which validation refuted for the installed ingress."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Unbounded memory growth of the single IdP serving the whole ahaqqu.com fleet; under the draft's MemoryMax=256M the sustained flood converts into recurring kill+restart cycles (fleet-wide SSO outage windows) and each restart is the only recovery — no code path ever frees the entries. Honest traffic also leaks slowly (one permanent entry per distinct IP ever seen)."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Every cited fact independently re-verified against source (AutQ src at b4b03a2, governor 0.10.4 registry source including len() on the outer RateLimiter at keyed.rs:251 and the ShrinkableKeyedStateStore impl at dashmap.rs:64, deploy drafts); absence of any pruning call site grep-verified; retention behavior reproduced green in the approved sandbox with the exact production limiter type and captured in the promoted artifact."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "ratelimit.rs:Scope:classify:HEAD-serves-GET-routes",
+    "title": "HEAD requests bypass every rate-limit scope while pinned axum executes the full GET handlers",
+    "description": "Scope::classify matches methods by exact equality against GET for the Authorize and GoogleLogin scopes, so a HEAD request matches no scope and the middleware forwards it without consulting any limiter. Pinned axum 0.8.9 serves HEAD requests through the GET handler with only the response body stripped, so HEAD /authorize performs the client-registry lookup per request and HEAD /login/google generates PKCE/CSRF/nonce material and persists a fresh session row per request, both with no per-IP budget.",
+    "root_cause": "src/ratelimit.rs:45-53 classifies with `m == axum::http::Method::GET` (and POST) exact equality while the routes are registered with axum get() MethodRouters (src/routes/mod.rs:44,48) that also serve HEAD; the classification never treats HEAD as GET-like, so the limiter is skipped for requests that fully execute the scoped handlers.",
+    "intended_behavior": "A HEAD request to a GET-served route must consume the same per-IP budget as GET (or be rejected), so the pre-auth work it triggers — client-registry lookups, PKCE/CSRF/nonce minting, session-row writes — stays inside the per-IP budgets instead of running with no limiter in the path.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "deploy/nginx/autq.conf",
+        "line": 34,
+        "scope": "anonymous internet client",
+        "description": "nginx TLS vhost location / proxies every method, including HEAD, to the loopback app (proxy_pass, no limit_except or method ACL); any unauthenticated client can send HEAD to /authorize or /login/google (the installed vhosts in the external ahaqqu/vps repo have the same shape, verified during validation)."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/ratelimit.rs",
+        "line": 47,
+        "scope": "rate_limit middleware (src/ratelimit.rs:158-161)",
+        "description": "Scope::classify matches (method, path) by exact equality: /authorize (line 47) and /login/google (line 49) require m == Method::GET, so a HEAD request matches no arm; lines 159-161 forward classify()==None requests via next.run(req) without consulting any governor limiter, consuming no budget and never returning 429."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/routes/mod.rs",
+        "line": 44,
+        "scope": "axum Router registration",
+        "description": "/login/google is registered with get(google::start) and /authorize with get(authorize::authorize) (line 48); pinned axum 0.8.9 dispatches HEAD to the GET endpoint (method_routing.rs:1157-1158 `call!(req, HEAD, get)`) and strips only the response body (route.rs:169-171), so the full GET handler executes per HEAD request."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/routes/authorize.rs",
+        "line": 38,
+        "scope": "un-budgeted handler work on HEAD /authorize",
+        "description": "Each un-rate-limited HEAD /authorize performs the client-registry SELECT (store::clients::find) before validation; with a garbage client_id the handler answers 400, proving handler execution with no limiter in the path."
+      },
+      {
+        "kind": "sink",
+        "file": "src/routes/google.rs",
+        "line": 63,
+        "scope": "un-budgeted handler work and persistent row on HEAD /login/google",
+        "description": "start() runs in full per HEAD: PKCE S256 challenge/verifier, CSRF token and nonce minted (lines 63-66) and five session-stash inserts (lines 68-85) mark the session modified, persisted at response — a new tower_sessions row per cookie-less request (tower-sessions-0.15.0 service.rs:251 saves modified sessions; tower-sessions-sqlx-store-0.16.0 sqlite_store.rs:35), 7-day sliding TTL (src/config.rs:22) removed only after expiry by the 60s sweeper (src/routes/mod.rs:85-94), contending the single SQLite writer."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/ratelimit.rs",
+        "line": 45,
+        "description": "Scope::classify uses exact method equality; HEAD == Method::GET is false, so /authorize (line 47) and /login/google (line 49) match no scope — only /.well-known/jwks.json (line 50) is method-agnostic."
+      },
+      {
+        "file": "src/ratelimit.rs",
+        "line": 159,
+        "description": "`let Some(scope) = Scope::classify(...) else { return next.run(req).await; }` — no scope means the governor limiter is never consulted, no key consumed, no 429 possible."
+      },
+      {
+        "file": "src/routes/mod.rs",
+        "line": 44,
+        "description": ".route(\"/login/google\", get(google::start)) and .route(\"/authorize\", get(authorize::authorize)) at line 48 — axum get() MethodRouters also serve HEAD."
+      },
+      {
+        "file": "axum-0.8.9/src/routing/method_routing.rs",
+        "line": 1158,
+        "description": "Pinned version (Cargo.lock:145-147 = 0.8.9) registry source: `call!(req, HEAD, get);` after `call!(req, HEAD, head);` (1157) — a HEAD request falls through to the GET endpoint and executes the GET handler."
+      },
+      {
+        "file": "axum-0.8.9/src/routing/route.rs",
+        "line": 169,
+        "description": "For top-level routes, `if *this.method == Method::HEAD { *res.body_mut() = Body::empty(); }` after content-length is set — only the response body is stripped; the handler ran in full."
+      },
+      {
+        "file": "src/routes/google.rs",
+        "line": 63,
+        "description": "PKCE/CSRF/nonce minted per request (63-66) and five session-stash inserts (68-85) mark the session modified; tower-sessions-0.15.0 service.rs:251 persists modified sessions at response and tower-sessions-sqlx-store-0.16.0 sqlite_store.rs:35 defaults the table to tower_sessions — one new row per cookie-less request, confirmed by exact row counts in the reproduction."
+      },
+      {
+        "file": "deploy/nginx/autq.conf",
+        "line": 34,
+        "description": "location / { proxy_pass http://127.0.0.1:8080; } — all methods proxied, no HEAD filtering, so the path is reachable through the public vhost draft."
+      },
+      {
+        "file": "src/config.rs",
+        "line": 31,
+        "description": "The budgets this bypass voids: DEFAULT_RATE_LIMIT_AUTHORIZE_PER_SEC = 20, token = 20 (32), login = 5 (33); sliding session TTL 7 days (line 22)."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "network_routing",
+        "description": "Deployed topology: nginx proxies all methods including HEAD to the loopback app (repo draft; installed host truth verified during validation has the same proxy-all shape) — an nginx-level method filter would close the path."
+      },
+      {
+        "kind": "authentication_level",
+        "description": "No authentication required: /authorize and /login/google are anonymous pre-auth endpoints; a single curl -I from any IP exercises the path."
+      },
+      {
+        "kind": "system_configuration",
+        "description": "Pinned axum 0.8.9 serves HEAD through the GET handler (method_routing.rs:1157-1158, route.rs:169-171); per-IP budgets default to authorize 20/s and login 5/s (src/config.rs:31-33)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "An unauthenticated client sends HEAD requests (curl -I) to /authorize or /login/google. Scope::classify matches HEAD against exact Method::GET equality and finds no scope, so the middleware forwards the request without consuming any per-IP budget, while pinned axum 0.8.9 serves HEAD through the GET handler with only the response body stripped. Each HEAD /authorize performs the client-registry SELECT; each HEAD /login/google mints PKCE/CSRF/nonce and persists a fresh 7-day-TTL session row in the shared SQLite store — no 429 is ever returned.",
+      "payloads": [
+        "HEAD /authorize?client_id=probe-head-zzz (deployment equivalent: curl -I 'https://autq.ahaqqu.com/authorize?client_id=probe-head-zzz')",
+        "HEAD /login/google (deployment equivalent: curl -I 'https://autq.ahaqqu.com/login/google')"
+      ],
+      "instructions": [
+        "Scratch-copy reproduction inside the approved sandbox (unshare -rn, env -i, prlimit caps, loopback only, -j 2): add tests/v3_head_bypass.rs (full source recorded in the promoted artifact) and run `cargo test --offline --locked -j 2 --test v3_head_bypass`; budgets are retuned to 1 req/s using the tests/hardening.rs:215-222 pattern (clone config, rebuild Limiters).",
+        "Test 1: with rate_limit_authorize_per_sec = 1, GET /authorize?client_id=probe-head-zzz twice — assert 400 then 429; then send 20 HEAD requests to the same URI — assert every response is the handler's 400 and none is 429.",
+        "Test 2 (mock Google leg, rate_limit_login_per_sec = 1): GET /login/google — assert 303 and tower_sessions row count +1; GET again — assert 429 and unchanged row count; then send 20 HEAD /login/google — assert each is a 303 to the mock authorize endpoint carrying a fresh code_challenge, tower_sessions grows by exactly 20 rows, and all 20 redirect URLs are distinct.",
+        "Deployment-equivalent black box: curl -I https://<host>/login/google repeatedly from one IP — no 429 is ever returned while equivalent GET volume is 429'd."
+      ],
+      "observed_result": "Exit 0: `test head_authorize_escapes_the_limiter_while_get_is_capped ... ok` and `test head_login_google_executes_start_and_writes_a_session_row_each ... ok` (2 passed; 0 failed). Observed: with authorize budget 1/s the second GET was 429 while 20 HEAD /authorize all returned the handler's 400 (handler executed each time, never 429); with login budget 1/s the first GET /login/google returned 303 and grew tower_sessions by exactly 1 row, the second GET returned 429 with no row change, and 20 HEAD /login/google each returned a 303 with a fresh code_challenge, grew tower_sessions by exactly 20 rows, and produced 20 distinct authorization URLs. The full suite (approved recipe, --all-targets, -j 2) stayed green with the new tests included. (Artifact: agents/v3-head-bypass/artifacts/check-output.txt.)"
+    },
+    "remediation": {
+      "strategy": "Close the classification gap in Scope::classify: treat HEAD as its GET-served scope (normalize HEAD to GET before matching, or add explicit HEAD arms) so HEAD requests consume the same per-IP budget as GET; optionally reject HEAD on the interactive browser routes if no HEAD semantics are intended, and add a regression test asserting HEAD is 429'd after the GET budget is exhausted.",
+      "code_changes": [
+        {
+          "file_name": "src/ratelimit.rs",
+          "fixed_code": "impl Scope {\n    fn classify(path: &str, method: &axum::http::Method) -> Option<Scope> {\n        // axum serves HEAD through the GET handler (method_routing.rs\n        // `call!(req, HEAD, get)`), so HEAD must burn the same budget as GET.\n        let method = if method == axum::http::Method::HEAD {\n            &axum::http::Method::GET\n        } else {\n            method\n        };\n        match (method, path) {\n            (m, \"/authorize\") if m == axum::http::Method::GET => Some(Scope::Authorize),\n            (m, \"/token\") if m == axum::http::Method::POST => Some(Scope::Token),\n            (m, \"/login/google\") if m == axum::http::Method::GET => Some(Scope::GoogleLogin),\n            (_, \"/.well-known/jwks.json\") => Some(Scope::Jwks),\n            _ => None,\n        }\n    }\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "Trivial and unauthenticated: a single curl -I from any one IP exercises it deterministically (exact-equality classification plus pinned axum HEAD-to-GET dispatch); no credentials, user interaction, or special configuration are needed, and the ingress proxies HEAD unchanged."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "The pre-auth per-IP budgets (authorize 20/s, login 5/s) are voided for HEAD on two unauthenticated endpoints; sustained HEAD volume performs un-budgeted registry SELECTs and persists a new session row per request into the single-writer SQLite store shared by the whole identity plane (7-day sliding TTL, 30-day absolute cap; the 60s sweeper removes rows only after expiry)."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Every cited line was re-verified in the repo at b4b03a2 and in the pinned axum 0.8.9 registry source, and the full bypass — including exact per-request tower_sessions row growth — was reproduced end-to-end in the approved sandbox (both targeted tests pass; the full suite stays green with the new tests)."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "ratelimit.rs:Scope:classify:callback-route-unclassified",
+    "title": "Un-limited /login/google/callback writes one append-only audit_log row per unauthenticated request with no denial gate",
+    "description": "The OAuth return leg GET /login/google/callback is registered as a public route but matches no Scope::classify arm, so the rate-limit middleware passes it through with neither a token bucket nor the once-per-(scope,ip)-per-10s deny gate that governs the middleware own denial rows. Every failure branch of the handler records an audit event unconditionally — missing code, missing/mismatched state, unverified email, upstream error — and audit::record performs one INSERT per call into audit_log, a table that is append-only by design with no DELETE or retention path anywhere in source (the hourly sweeper covers expired codes and tombstones only). A trivially repeatable unauthenticated GET (even with no query at all) therefore persists one audit row per request forever, defeating the invariant the middleware itself states at src/ratelimit.rs:180-183 (the trail records the *event*, not each packet). Calibration (Phase 5 correction): /authorize and /token also write audit rows and are classified into limiter scopes; /logout (src/routes/home.rs:123) and the sealed /internal/admin surface write audit rows outside any classified scope too, but those writes require an authenticated session or the admin bearer token — /login/google/callback is the only route where unauthenticated request volume converts one-to-one into unpruned audit_log growth.",
+    "root_cause": "Scope::classify (src/ratelimit.rs:45-53) has no arm for /login/google/callback (exact path equality; the middleware returns next.run at src/ratelimit.rs:158-161 for unclassified paths), and the handler's denial branches (src/routes/google.rs:118-166) record audit events with no equivalent of the middleware's deny_audit_gate (src/ratelimit.rs:132-155), against an append-only table nothing ever prunes (src/audit.rs:4-6 and migrations/0001_audit_log.sql:1-4; the only audit_log statements in source are the INSERT at src/audit.rs:54 and the SELECT at src/audit.rs:77).",
+    "intended_behavior": "The rate-limit middleware's documented invariant (src/ratelimit.rs:180-183: an unauthenticated flood must not amplify into audit_log growth) should cover the OAuth return leg: GET /login/google/callback should be classified into a limiter scope (bucket + gated denial rows), so that failure-branch audit writes are bounded per (scope, ip) instead of scaling one-to-one with unauthenticated request volume.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/routes/mod.rs",
+        "line": 45,
+        "scope": "public router",
+        "description": "GET /login/google/callback is a public unauthenticated route; Scope::classify (src/ratelimit.rs:45-53) matches none of its four (method,path) arms, so rate_limit passes it straight through (src/ratelimit.rs:158-161) with no bucket and no deny gate."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/google.rs",
+        "line": 124,
+        "scope": "callback validation machine",
+        "description": "An unauthenticated GET with no or arbitrary query fails fast before any session or network work: missing code -> CallbackError::Upstream(\"missing code\") (124-127) or missing state -> CallbackError::Csrf (128); state mismatch returns Csrf at 136-138 before nonce/verifier reads and the upstream token exchange."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/routes/google.rs",
+        "line": 118,
+        "scope": "handler failure branches",
+        "description": "Each Err branch (Csrf 118-133, UnverifiedEmail 134-149, Upstream 150-166) calls audit::record unconditionally with no equivalent of the middleware's once-per-(scope,ip)-per-10s deny gate."
+      },
+      {
+        "kind": "sink",
+        "file": "src/audit.rs",
+        "line": 53,
+        "scope": "append-only audit_log table",
+        "description": "audit::record executes one INSERT INTO audit_log per call; no source path ever DELETEs or prunes audit_log (migrations/0001_audit_log.sql; append-only by design, retention >= 1 year), so each request permanently grows the table and contends the single SQLite writer (WAL, src/state.rs:60-78)."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/ratelimit.rs",
+        "line": 45,
+        "description": "Scope::classify covers exactly four (method,path) pairs — GET /authorize, POST /token, GET /login/google, ANY /.well-known/jwks.json; /login/google/callback matches none (exact path equality)."
+      },
+      {
+        "file": "src/ratelimit.rs",
+        "line": 158,
+        "description": "Unclassified paths bypass the middleware entirely: `let Some(scope) = Scope::classify(...) else { return next.run(req).await; }` — no bucket, no gate, no denial row."
+      },
+      {
+        "file": "src/ratelimit.rs",
+        "line": 180,
+        "description": "The middleware's own stated invariant: the deny AUDIT row is gated to one per (scope, ip) per window 'so an unauthenticated flood cannot amplify into audit_log growth (§4.9 item 5: the trail records the *event*, not each packet)' — exactly the amplification the callback path permits."
+      },
+      {
+        "file": "src/routes/mod.rs",
+        "line": 45,
+        "description": "The callback is a public route in the router table, reachable without any cookie or credential."
+      },
+      {
+        "file": "src/google.rs",
+        "line": 124,
+        "description": "The callback machine fails fast (missing code 124-127, missing/mismatched state 128 and 136-138) before session reads and before any upstream network call — so the flood path does no expensive work per request, only the audit INSERT."
+      },
+      {
+        "file": "src/routes/google.rs",
+        "line": 118,
+        "description": "All three Err branches (118-133 Csrf, 134-149 UnverifiedEmail, 150-166 Upstream) record an audit event unconditionally; there is no deduplication or gating."
+      },
+      {
+        "file": "src/audit.rs",
+        "line": 53,
+        "description": "One INSERT INTO audit_log per record() call (53-66); failures are only traced, never aborting."
+      },
+      {
+        "file": "migrations/0001_audit_log.sql",
+        "line": 1,
+        "description": "audit_log is append-only by design, retention >= 1 year (§4.12); grep over src/, tests/, migrations/ shows no DELETE/UPDATE on audit_log — the hourly sweeper (src/routes/mod.rs:99-115) covers only expired auth codes and deletion tombstones."
+      },
+      {
+        "file": "src/routes/home.rs",
+        "line": 123,
+        "description": "Phase 5 calibration correction: POST /logout also writes an audit row and is NOT in any Scope::classify arm, contradicting the earlier claim that every other audit-writing route is classified — but the write is gated on an authenticated session (user_id present; no/stale cookie yields no row), and the /internal/admin/* audit writes (src/routes/admin.rs:149, src/routes/admin_purge.rs:74, src/routes/admin_guard.rs:96) are bearer-gated; the callback is the only route whose audit writes need no authentication."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "authentication_level",
+        "description": "No authentication required: the persistent-write path is reached precisely through unauthenticated failure branches (no query, missing/mismatched state, upstream error, unverified email), each reachable with a plain GET and no cookie."
+      },
+      {
+        "kind": "system_configuration",
+        "description": "No source-visible bound exists on the path; the deployed request rate is bounded only by nginx/loopback throughput (installed ingress verified during validation proxies the callback for all requesters), and audit_log retention >= 1 year with no prune path is an intentional design posture (§4.12)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Any anonymous client behind nginx repeats GET /login/google/callback with no or arbitrary query parameters at wire speed. Each request lands in a fail-fast denial branch (no session, no upstream network call) that synchronously INSERTs one append-only audit_log row. No bucket, no audit gate, and no retention path bound the growth — only network throughput and operator disk; every write also contends the single SQLite writer shared with all protocol paths.",
+      "payloads": [
+        "GET /login/google/callback (no query parameters, no cookie)",
+        "GET /login/google/callback?error=access_denied&state=x",
+        "GET /login/google/callback?code=x"
+      ],
+      "instructions": [
+        "rsync the repo into the scratch sandbox and add an integration test driving the real router via tower::ServiceExt::oneshot against tests/support (mock Google upstream on loopback, per-test isolated shared-cache SQLite), per the project's test seam",
+        "ten oneshot GET /login/google/callback requests with no query and no cookie; assert every response is 303 and none is 429 (the limiter never engages)",
+        "call autq::audit::recent(&state, 100) and count rows with action='login.google' — expect exactly 10, all result='error' with detail reason=upstream_error, and zero action='rate_limit.denied' rows",
+        "contrast: build the state with token quota 1/s (test_state_tuned), send three POST /token requests — expect two 429 denials but exactly one rate_limit.denied audit row (deny gate at src/ratelimit.rs:135-155)",
+        "run under the approved sandbox: env -i allowlist, unshare -rn (loopback only), prlimit caps, timeout 1500, cargo test --offline --locked --test audit_callback_flood -j 2"
+      ],
+      "observed_result": "Reproduced exactly as proposed (tests/audit_callback_flood.rs, exit=0, 2 passed / 0 failed): the ten unauthenticated callback GETs each persisted one audit_log row — exactly 10 rows action='login.google', all result='error', detail containing \"upstream_error\" — with all ten responses 303 and no 429 and no rate_limit.denied rows (the middleware never engaged). The contrast held: three POST /token at quota 1/s produced two 429 denials (body error=rate_limited) but exactly one gated rate_limit.denied row. The ?error= and ?code= variants were verified in source as further one-row-per-request branches (src/routes/google.rs:150-166 and 118-133), not executed. (Artifact: agents/v3-callback-audit/artifacts/check-output.txt.)"
+    },
+    "remediation": {
+      "strategy": "Bring the OAuth return leg under the same audit-growth discipline the middleware applies to its own denial rows: classify GET /login/google/callback into the limiter (a dedicated GoogleCallback scope with its own quota, or shared with the existing GoogleLogin scope after adjusting the quota for the two-request round trip), so requests are bounded per (scope, ip); optionally add a once-per-(branch, ip)-per-window gate around the handler's failure-branch audit writes, mirroring src/ratelimit.rs:132-155, as defense in depth. Rate-limiting the write is the right fix because append-only retention >= 1 year is intentional (§4.12) and must not be weakened.",
+      "code_changes": [
+        {
+          "file_name": "src/ratelimit.rs",
+          "fixed_code": "fn classify(path: &str, method: &axum::http::Method) -> Option<Scope> {\n    match (method, path) {\n        (m, \"/authorize\") if m == axum::http::Method::GET => Some(Scope::Authorize),\n        (m, \"/token\") if m == axum::http::Method::POST => Some(Scope::Token),\n        (m, \"/login/google\") if m == axum::http::Method::GET => Some(Scope::GoogleLogin),\n        // The OAuth return leg writes append-only audit rows on every\n        // failure branch: it must be bounded too.\n        (m, \"/login/google/callback\") if m == axum::http::Method::GET => {\n            Some(Scope::GoogleCallback)\n        }\n        (_, \"/.well-known/jwks.json\") => Some(Scope::Jwks),\n        _ => None,\n    }\n}\n// Plus: add Scope::GoogleCallback to the enum, name() (\"google_callback\") and\n// quota() (config.rate_limit_callback_per_sec or shared with GoogleLogin),\n// and insert a limiter for it in Limiters::new."
+        },
+        {
+          "file_name": "src/routes/google.rs",
+          "fixed_code": "// Defense in depth: gate each failure-branch audit write the way the\n// middleware gates rate_limit.denied (src/ratelimit.rs:132-155) — one row\n// per (branch, client ip) per window, so a flood records the *event*, not\n// each packet.\nErr(CallbackError::Csrf) => {\n    if audit_gate::once_per_window(&format!(\"login.google.csrf:{peer_ip}\")) {\n        record(&state, AuditEvent { /* ... existing fields ... */ }).await;\n    }\n    login::login_redirect(lang, \"&notice=csrf\").into_response()\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "One trivially repeatable unauthenticated GET per persisted row: the fail-fast branches perform no session or upstream work, the path has no rate-limit bucket and no audit gate, and the table is append-only with no prune path — the write rate is bounded only by network throughput (independently reproduced 10/10 in-process at this HEAD)."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Operator-owned storage grows permanently (audit_log is append-only by design with retention >= 1 year and no source-visible prune), each row is a synchronous INSERT contending the single SQLite writer shared with all protocol-critical paths (WAL, busy_timeout 5s), and sustained flooding degrades login/token issuance latency and eventually disk; no data-integrity or auth-bypass effect."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Independently reproduced at HEAD b4b03a2 in the approved offline sandbox using the project's own test seam (real router via oneshot, mock Google upstream, isolated SQLite), with the observed result identical to the candidate's claim; every cited line re-verified in source; no mitigating control found (no classify arm, no audit gate on the handler branches, no retention path for audit_log)."
+    }
+  },
+  {
+    "verdict": "rejected",
+    "fingerprint": "ratelimit.rs:bucket_ip:XFF-one-hop-trust",
+    "title": "Rate-limit bucket keys trust loopback XFF one hop — claimed spoofable under append-mode proxying (REJECTED: installed ingress overwrites XFF on both vhosts)",
+    "description": "src/ratelimit.rs keys governor buckets on the first X-Forwarded-For value whenever the socket peer is loopback (bucket_ip, ratelimit.rs:112-126). The candidate claimed the decisive safety precondition — the installed nginx overwriting XFF rather than appending — was unobservable because it lives in the vps host repo, leaving quota-bypass and audit-amplification preconditions open.",
+    "claimed_root_cause": "bucket_ip trusts a client-influenced X-Forwarded-For first value from loopback peers if the deployed ingress uses proxy_add_x_forwarded_for (append) instead of overwriting X-Forwarded-For with $remote_addr, letting a public attacker rotate spoofed bucket keys to reset per-IP quotas and amplify rate_limit.denied audit rows.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/ratelimit.rs",
+        "line": 112,
+        "scope": "rate_limit middleware bucket keying",
+        "description": "Public requests to /authorize, /token, /login/google and /.well-known/jwks.json are keyed via bucket_ip(peer, forwarded_for); through the installed nginx vhosts the app peer is 127.0.0.1:8090 (prod) / 127.0.0.1:8091 (staging), so the loopback branch is the hot path."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/ratelimit.rs",
+        "line": 115,
+        "scope": "XFF first-value parse",
+        "description": "For a loopback peer the first comma-separated X-Forwarded-For value is parsed as the client key — under append-mode proxying that first value would be client-controlled; under overwrite it is $remote_addr."
+      },
+      {
+        "kind": "sink",
+        "file": "src/ratelimit.rs",
+        "line": 172,
+        "scope": "governor bucket key",
+        "description": "The key 'scope:client_ip' feeds the per-scope limiter (check_key at :176); a spoofable key resets per-IP quotas and each distinct key earns one gated audit row per 10 s window (deny_audit_gate, :132-155, used at :185)."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "vps-repo/autq/nginx/autq.conf",
+        "line": 47,
+        "description": "Installed production vhost: proxy_set_header X-Forwarded-For $remote_addr — an explicit OVERWRITE, with the comment at :44-46 stating the app reads exactly $remote_addr as the client address."
+      },
+      {
+        "file": "vps-repo/autq-staging/nginx/autq-staging.conf",
+        "line": 40,
+        "description": "Installed staging vhost: identical overwrite proxy_set_header X-Forwarded-For $remote_addr; proxy_pass to 127.0.0.1:8091 at :38."
+      },
+      {
+        "file": "vps-repo/autq/nginx/autq.conf",
+        "line": 37,
+        "description": "location /internal/ { return 404; } — the admin surface is sealed at the outer layer on both vhosts (staging twin at autq-staging.conf:33-35), refuting the admin-surface amplification precondition too."
+      },
+      {
+        "file": "src/ratelimit.rs",
+        "line": 7,
+        "description": "The module doc itself states the trust is safe ONLY while the installed nginx overwrites XFF and directs verification to ahaqqu/vps (audit L20) — that verification now resolves in the code's favor."
+      },
+      {
+        "file": "vps-repo/autq/nginx/autq.conf",
+        "line": 13,
+        "description": "Cloudflare stays DNS-only for this host (a proxied edge hop would replace $remote_addr); vps bootstrap.sh:192-193 enforces grey-cloud DNS. No realip directive and no additional fronting vhost exists anywhere in the vps repo (grep over all conf/sh/manifest files); host/manifest installs only logrotate; no other vhost proxies ports 8090/8091."
+      }
+    ],
+    "reason": "The deployment facts refute both claimed preconditions. Both installed vhosts (autq.ahaqqu.com and autq-staging.ahaqqu.com, listening on 443/80 and proxying to 127.0.0.1:8090/8091) overwrite X-Forwarded-For with $remote_addr — vps autq/nginx/autq.conf:47 and autq-staging/nginx/autq-staging.conf:40 — there is no realip configuration, no append-mode hop, and no additional fronting (Cloudflare is DNS-only per autq.conf:13-14 and bootstrap.sh:192-193; the only other loopback listeners are the other apps' own vhosts). /internal/ is sealed with return 404 at both vhosts. A public attacker therefore cannot inject a controllable first XFF value: bucket keys equal the real client address, quota bypass and the spoofable-key audit amplification do not exist in the deployed topology. The residual spoofing position requires code execution on the box itself as a local process able to connect to loopback 8090/8091 — a strictly higher-trust position than the public attacker the candidate claimed, and outside this candidate's trace. The one-hop trust in src/ratelimit.rs:112-126 is exactly matched by the installed ingress, so the invariant the code documents (ratelimit.rs:7-16) holds as deployed. (The in-app half was additionally proven locally during validation: the sandboxed unit-test run showing bucket_ip(Some(loopback), Some(\"203.0.113.7, 10.0.0.1\")) == \"203.0.113.7\" is retained as artifact agents/v3-xff-trust/artifacts/check-output.txt.)"
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "routes/admin_guard.rs:guard-after-extractor",
+    "title": "Admin seal 404 and denial audit are bypassed on POST /internal/admin/* because the Json extractor rejects before the in-handler guard runs",
+    "description": "On the five /internal/admin/* routes the sealing discipline (fail-closed 404 when AUTQ_ADMIN_TOKEN_FILE is unset, constant-time bearer check, loopback peer check, forwarded-header rejection, audit of every denial) is implemented inside each handler via admin_guard::guard(). On the four POST routes (clients, clients/revoke, grants, subjects/purge) the handler's last extractor is axum's fallible Json<T>; axum 0.8.9 (Cargo.lock:146) resolves handler extractors before the handler body, and a Json rejection returns the extractor response without ever invoking the guard. Independently reproduced in-process against the real router: on an unconfigured deployment an unauthenticated POST with schema-incomplete JSON gets 422 with serde field names (client_id, google_subject), malformed JSON gets 400, and a missing content-type gets 415 — instead of the sealed 404 — with zero admin.access audit rows; on a configured deployment wrong-bearer probes with such bodies get 422/400 without any denied-audit row. GET /internal/admin/clients (no Json extractor) and all well-formed POSTs remain fully sealed (controls: 404 {\"error\":\"not_found\"} and 401 plus exactly one denied audit row); no data, secret, or authorization is reachable (clients table count stayed 0).",
+    "root_cause": "The seal and denial audit live in the handler body (after all extractor resolution) instead of in a router layer that runs before body extraction; axum's fallible Json extractor (missing content-type -> 415, syntax -> 400, data -> 422 with serde field names) short-circuits ahead of the guard call.",
+    "intended_behavior": "Per the sealing discipline (admin_guard.rs module docs): /internal/admin/* must be shut with a constant 404 {\"error\":\"not_found\"} unless AUTQ_ADMIN_TOKEN_FILE is configured ('do not even reveal that a surface exists'), and every denied attempt must be audited (§4.9 item 5) — regardless of whether the request body would pass JSON extraction. Extractor-level rejections on sealed routes must not bypass the 404, the constant-time bearer check, the loopback/forwarded-header checks, or the audit.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/routes/mod.rs",
+        "line": 50,
+        "scope": "router wiring",
+        "description": "POST /internal/admin/{clients,clients/revoke,grants,subjects/purge} are wired directly to Json-extracting handlers (mod.rs:50-59); the only layered middleware is sessions, rate limit, secure headers and trace (mod.rs:67-76), none of which seals the admin surface (rate-limit scopes exclude it, src/ratelimit.rs:45-52)."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/routes/admin.rs",
+        "line": 73,
+        "scope": "handler extractor list",
+        "description": "register_client's last extractor is the fallible Json<RegisterClient> (same pattern for revoke_client at 196 and set_grant at 234); axum 0.8.9 resolves handler extractors before the handler body and returns the Json rejection response (415 missing content-type, 400 syntax, 422 serde data error) without calling the handler."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/routes/admin_guard.rs",
+        "line": 37,
+        "scope": "admin seal",
+        "description": "The fail-closed 404 ('unconfigured = shut') and, for configured deployments, the denied-audit path (bad_token at :54-55, denied_audit at :95-109) live inside guard(), reachable only from handler bodies after extraction succeeds."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/routes/admin.rs",
+        "line": 75,
+        "scope": "handler body",
+        "description": "guard() is the first statement of each POST admin handler; for extractor-rejected requests it never executes — unconfigured deployments answer 415/400/422 instead of the sealed 404, and configured deployments answer wrong-bearer rejected bodies with 415/400/422 instead of 401."
+      },
+      {
+        "kind": "sink",
+        "file": "src/audit.rs",
+        "line": 53,
+        "scope": "audit_log",
+        "description": "The denied INSERT (guard -> denied_audit -> record) is skipped entirely for extractor-rejected requests; autq::audit::recent showed zero admin.access rows after all four unconfigured probes and after the configured wrong-bearer 422/400 probes."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/routes/admin.rs",
+        "line": 73,
+        "description": "Json<RegisterClient> extractor precedes the guard() call at line 75 in register_client (revoke_client 196/198, set_grant 234/236): the guard is in the handler body, after extraction."
+      },
+      {
+        "file": "src/routes/admin_purge.rs",
+        "line": 38,
+        "description": "Json<PurgeSubject> at line 38 precedes the guard() call at line 40 on POST /internal/admin/subjects/purge — the same bypass reproduced on the purge route (observed 422 naming google_subject)."
+      },
+      {
+        "file": "src/routes/admin_guard.rs",
+        "line": 37,
+        "description": "Unconfigured deployments must return 404 {'error':'not_found'} ('do not even reveal that a surface exists'), but only inside guard(), i.e. after successful body extraction."
+      },
+      {
+        "file": "src/routes/admin_guard.rs",
+        "line": 95,
+        "description": "denied_audit (action admin.access, result denied) is only invoked from guard(); extractor rejections cannot reach it."
+      },
+      {
+        "file": "Cargo.lock",
+        "line": 146,
+        "description": "axum pinned to 0.8.9; its Json extractor rejects with 415 (missing content-type), 400 (syntax) and 422 (serde field-path data error), confirmed against the vendored source and reproduced empirically against the real router."
+      },
+      {
+        "file": "src/routes/mod.rs",
+        "line": 67,
+        "description": "Only sessions/rate-limit/secure-headers/trace layers wrap the router; no seal middleware runs before handler extraction on /internal/admin/*."
+      },
+      {
+        "file": "deploy/nginx/autq.conf",
+        "line": 31,
+        "description": "The draft outer layer returns 404 for location /internal/ (the installed vhosts in the external ahaqqu/vps repo do the same, verified during validation) — proxied public reach is not the vector, so reach must be loopback/direct; the installed host nginx config lives outside this repo and is kept out of the assertions."
+      },
+      {
+        "file": "src/error.rs",
+        "line": 61,
+        "description": "Fallback 404 shape {'error':'not_found','message':'not found'} (lines 61/87) differs from the guard's {'error':'not_found'}; the observed extractor responses 415/400/422 are plainly distinguishable from the sealed 404."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "network_routing",
+        "description": "Exploitation requires direct reach to the AutQ listener (a loopback-local process, or a non-loopback peer able to connect to the listener directly); the nginx draft (and the installed vhosts) return 404 for /internal/ so proxied public traffic is not the vector."
+      },
+      {
+        "kind": "system_configuration",
+        "description": "Unconfigured deployment (AUTQ_ADMIN_TOKEN_FILE unset) exposes the sealed-404 bypass and schema disclosure; configured deployment (token file set) exposes the missing denial-audit branch; both branches were reproduced."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "An unauthenticated actor with direct reach to the AutQ listener probes the sealed admin surface with JSON-extractor-rejecting POSTs. On an unconfigured deployment the responses (415/400/422 naming fields client_id/google_subject and a 415 naming application/json) reveal that the sealed surface exists and its request schema, defeating the 'do not even reveal that a surface exists' 404; on a configured deployment the same probes with a wrong bearer yield 415/400/422 with no admin.access denied audit row, so probing leaves no audit trail.",
+      "payloads": [
+        "POST /internal/admin/clients body={} Content-Type: application/json, no Authorization",
+        "POST /internal/admin/clients body='{ not json' Content-Type: application/json, no Authorization",
+        "POST /internal/admin/clients body={} with no Content-Type, no Authorization",
+        "POST /internal/admin/subjects/purge body={} Content-Type: application/json, no Authorization",
+        "POST /internal/admin/clients body={} Content-Type: application/json, Authorization: Bearer definitely-wrong",
+        "POST /internal/admin/clients body={\"client_id\":\"probe\",\"kind\":\"rp\",\"redirect_uris\":[\"https://probe.test/cb\"]} Authorization: Bearer definitely-wrong (control)",
+        "GET /internal/admin/clients Authorization: Bearer wrong (control)"
+      ],
+      "instructions": [
+        "Inside the approved sandbox (rsync repo to scratch, hardlink warm cargo artifacts, env -i, unshare -rn loopback-only netns, prlimit caps, 1490s timeout), add tests/v3_admin_guard_seal.rs to the scratch copy and build states via tests/support::test_state_full(\"\", None) (unconfigured) and (\"\", Some(\"op-synthetic-token\")) (configured).",
+        "cargo test --offline --locked --test v3_admin_guard_seal -j 2 -- --nocapture --test-threads=1: the real router (routes::build_router) is driven via tower::ServiceExt::oneshot over real SQLite, POSTing the payloads with and without Content-Type/Authorization headers.",
+        "After each request, read audit rows via autq::audit::recent and count clients rows via sqlx, asserting guard behavior (statuses, bodies, audit rows, zero mutations)."
+      ],
+      "observed_result": "Unconfigured: {} + JSON content-type -> 422 'Failed to deserialize the JSON body into the target type: missing field `client_id` at line 1 column 2'; malformed JSON -> 400 'Failed to parse the request body as JSON: key must be a string at line 1 column 3'; no content-type -> 415 'Expected request with `Content-Type: application/json`'; purge {} -> 422 naming google_subject; zero admin.access audit rows. Configured: {} + wrong bearer -> 422 with no denied audit row; malformed + wrong bearer -> 400; control well-formed body + wrong bearer -> 401 {\"error\":\"unauthorized\"} with exactly one admin.access denied row (reason bad_token); clients table count 0. Control GET with wrong bearer on unconfigured -> 404 {\"error\":\"not_found\"} (seal holds where no Json extractor precedes the guard). Result: 2 passed; 0 failed (EXIT_TARGETED=0). Transcript: agents/v3-admin-guard-seal/artifacts/check-output.txt."
+    },
+    "remediation": {
+      "strategy": "Move the seal ahead of handler extraction: wrap the five admin routes in a sub-router layered with axum::middleware::from_fn_with_state running admin_guard::guard (fail-closed 404 when unconfigured, ct-eq bearer, loopback peer, forwarded-header rejection, denied_audit) before any handler extractor runs; handlers keep their Json extractors but only execute for guard-cleared requests (drop the in-body guard calls).",
+      "code_changes": [
+        {
+          "file_name": "src/routes/admin_guard.rs",
+          "fixed_code": "pub async fn seal(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {\n    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().cloned();\n    if let Some(deny) = guard(&state, req.headers(), peer).await {\n        return deny;\n    }\n    next.run(req).await\n}"
+        },
+        {
+          "file_name": "src/routes/mod.rs",
+          "fixed_code": "let admin = Router::new()\n    .route(\"/internal/admin/clients\", post(admin::register_client).get(admin::list_clients))\n    .route(\"/internal/admin/clients/revoke\", post(admin::revoke_client))\n    .route(\"/internal/admin/grants\", post(admin::set_grant))\n    .route(\"/internal/admin/subjects/purge\", post(admin_purge::purge_subject))\n    .layer(axum::middleware::from_fn_with_state(state.clone(), admin_guard::seal));\n// ...merge `admin` into the public router; handlers drop their in-body guard() calls."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Requires direct listener reach: the app binds 127.0.0.1:8080 (config.rs DEFAULT_LISTEN) and the nginx draft (and installed vhosts) return 404 for /internal/; any local process on the host qualifies, but remote reach depends on the installed ingress, which proxies nothing for /internal/."
+      },
+      "impact": {
+        "score": "low",
+        "reason": "Discloses the existence and request schema of the sealed admin surface (415/422 texts name application/json and fields client_id/google_subject) on an unconfigured deployment and omits admin.access denied audit rows on a configured one; no client data, secret, or authorization is reachable — every request whose extractor succeeds still meets the full guard (reproduced: 401 plus denied audit row, zero client rows created)."
+      },
+      "overall_severity": "low"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "The decisive check was independently reproduced in the approved sandbox against the real router at the pinned axum 0.8.9 (2 passed; 0 failed), with controls proving the guard itself is intact (well-formed POST -> 401 + denied audit row; GET -> sealed 404); every cited line was re-verified in source."
+    }
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "src/config.rs:dev-posture-default-and-cookie-secure-parse",
+    "title": "A staging/production deployment can silently boot the dev cookie/HSTS/audit-key posture via AUTQ_ENV omission, or silently strip Secure/HSTS via any AUTQ_SESSION_COOKIE_SECURE value other than the exact string \"true\"",
+    "description": "Verified in source at b4b03a2 and reproduced locally in the approved sandbox (artifact agents/v3-config-posture/artifacts/check-output.txt). (1) AUTQ_ENV unset/empty resolves to Dev (src/config.rs:114 via env_str's empty-is-unset rule at :268-273): with production-grade fixtures present but AUTQ_ENV omitted, the service booted cleanly into the dev posture — cookie name autq_session, Secure=false, no HSTS, production gating (audit key :123, Google client id :143, signing keys :197-208) all off — with no warning at all; served Set-Cookie: 'autq_session=...; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800' (no __Host- prefix, no Secure). Browsers accept that cookie over HTTPS, so it becomes readable over any plain-HTTP request to the same host — a real downgrade contingent on a port-80 listener (nginx fact). (2) AUTQ_SESSION_COOKIE_SECURE is compared as raw equality against exactly \"true\" (src/config.rs:176-180; env_opt_str trims only for the emptiness check, so even \" true\" fails): observed production boots with TRUE/1/yes/' false'/' true' all silently mapping to secure=false; served Set-Cookie keeps the __Host- prefix but drops Secure — observed as '__Host-autq_session=...; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800' — and HSTS disappears from every response (secure_headers.rs:63-68). Browser-level nuance: because __Host- without Secure is invalid per RFC 6265bis, the typo case manifests as browsers rejecting the session cookie entirely (silent sign-in outage), not as a delivered non-Secure cookie; a delivered non-Secure cookie additionally requires an operator cookie-name override (AUTQ_SESSION_COOKIE at :175) or the AUTQ_ENV omission case. Contrast: bad AUTQ_ENV is rejected fatally at boot (src/config.rs:115, observed exit=2) — the fail-closed pattern the flag parse lacks. Both downgrade paths boot with zero operator-visible errors; the downgrade is observable only in response headers/Set-Cookie.",
+    "claimed_root_cause": "src/config.rs treats the weakest environment as the silent default (AUTQ_ENV default \"dev\" at :114 under env_str's empty-is-unset rule at :268-273) and parses AUTQ_SESSION_COOKIE_SECURE as strict raw equality against \"true\" (:176-180) where every present non-matching value — including case variants, \"1\", \"yes\", and whitespace-padded strings — silently maps to secure=false, instead of rejecting unrecognized values the way Environment::parse does for AUTQ_ENV (:45, enforced fatally at :115). That one flag then gates both the session cookie Secure attribute (routes/mod.rs:31) and HSTS on every response (secure_headers.rs:63-68), so a single silent parse failure strips two browser-facing protections at once.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/config.rs",
+        "line": 114,
+        "scope": "process boot / environment parsing",
+        "description": "AUTQ_ENV is read through env_str with default \"dev\": unset or empty silently selects the weakest posture (demonstrated: full production fixtures present, AUTQ_ENV omitted, boots as Dev with no warning)"
+      },
+      {
+        "kind": "propagation",
+        "file": "src/config.rs",
+        "line": 176,
+        "scope": "configuration parsing",
+        "description": "session_cookie_secure = (raw value == \"true\"); observed TRUE/1/yes/' false'/' true' all silently false while booting cleanly, in staging/production where the default is secure=true"
+      },
+      {
+        "kind": "propagation",
+        "file": "src/config.rs",
+        "line": 168,
+        "scope": "cookie posture defaults",
+        "description": "per-environment defaults: Dev = (autq_session, secure=false), staging/production = (__Host-autq_session, secure=true); AUTQ_ENV omission therefore downgrades both the cookie name and the Secure flag"
+      },
+      {
+        "kind": "propagation",
+        "file": "src/config.rs",
+        "line": 123,
+        "scope": "production secret gating",
+        "description": "Dev branch makes the audit HMAC key optional (ephemeral) and skips all staging/production gating (Google client id :143, signing keys :197-208), so the dev posture boots with none of the production requirements"
+      },
+      {
+        "kind": "propagation",
+        "file": "src/routes/mod.rs",
+        "line": 31,
+        "scope": "browser-facing session cookie",
+        "description": "with_secure(state.config.session_cookie_secure) feeds the tower-sessions layer; observed Set-Cookie lacking Secure in both downgrade cases (with __Host- retained in the typo case, plain name in the env-omission case)"
+      },
+      {
+        "kind": "sink",
+        "file": "src/secure_headers.rs",
+        "line": 63,
+        "scope": "every HTTP response",
+        "description": "HSTS is emitted only when session_cookie_secure; observed strict-transport-security absent on /healthz and /login/google responses in both downgrade cases (curl and oneshot)"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/config.rs",
+        "line": 114,
+        "description": "AUTQ_ENV defaults silently to dev when unset/empty (env_str default)"
+      },
+      {
+        "file": "src/config.rs",
+        "line": 176,
+        "description": "AUTQ_SESSION_COOKIE_SECURE parsed as raw equality against \"true\"; every other present value fail-opens to false (observed: TRUE, 1, yes, ' false', ' true')"
+      },
+      {
+        "file": "src/config.rs",
+        "line": 168,
+        "description": "dev vs non-dev cookie name/Secure defaults; env omission downgrades both"
+      },
+      {
+        "file": "src/config.rs",
+        "line": 45,
+        "description": "Environment::parse returns None for bad values and :115 turns it into a fatal boot error (observed exit=2) — the fail-closed pattern the cookie-secure parse lacks"
+      },
+      {
+        "file": "src/config.rs",
+        "line": 123,
+        "description": "Dev branch: ephemeral audit HMAC key, and production gating (client id :143, signing keys :197-208) skipped entirely"
+      },
+      {
+        "file": "src/routes/mod.rs",
+        "line": 31,
+        "description": "session layer with_secure() — the flag becomes the Set-Cookie Secure attribute"
+      },
+      {
+        "file": "src/secure_headers.rs",
+        "line": 63,
+        "description": "same flag gates Strict-Transport-Security on every response; :9 notes the nginx vhost also sets HSTS (deployment-side mitigation)"
+      },
+      {
+        "file": "vps-repo/autq/nginx/autq.conf",
+        "line": 28,
+        "description": "Phase 5 deployment truth: installed production vhost sets Strict-Transport-Security always on 443 — externally masks the app-header HSTS strip in both downgrade cases; staging twin vps-repo/autq-staging/nginx/autq-staging.conf:24"
+      },
+      {
+        "file": "vps-repo/autq/nginx/autq.conf",
+        "line": 65,
+        "description": "Phase 5 deployment truth: installed port-80 server answers 301-redirect only (plus the ACME path) and never proxies — no Set-Cookie over plain HTTP, but the listener still receives browser-attached non-Secure cookies request-side; staging twin :47-53"
+      },
+      {
+        "file": "vps-repo/autq/manifest",
+        "line": 39,
+        "description": "Phase 5 deployment truth: env|/etc/autq/autq.env is a gate row (root:root 0600) whose header states the real env files are never committed and the applier never installs them — operator-owned bytes; no manifest row installs a concrete autq.env"
+      },
+      {
+        "file": "vps-repo/autq/bootstrap.sh",
+        "line": 165,
+        "description": "Phase 5 deployment truth: ensure_env seeds the env file once from the template (only the Google client id substituted) and keeps existing bytes on re-run — repo truth pins AUTQ_ENV=production/staging and the flag never set as the expected posture"
+      }
+    ],
+    "blockers": [
+      "The effective AUTQ_ENV and AUTQ_SESSION_COOKIE_SECURE values of the live deployment exist only as root-owned 0600 bytes on the box, outside both repositories: the vps repo holds templates only (vps-repo/autq/env/autq.env.example and the staging twin — the flag is never set, not even as a comment), the manifest env row gates but never installs the file, and bootstrap.sh seeds /etc/autq/autq.env once from the template and thereafter keeps the existing bytes (operator edits via sudoedit are unrecorded). Repo truth pins the expected hardened posture (AUTQ_ENV=production/staging, flag absent), so both downgrades are latent by default and a live one requires a post-bootstrap manual edit of the operator-owned /etc/autq/autq.env or /etc/autq-staging/autq-staging.env — but whether the operator-owned bytes on the box still match that expectation decides live vs latent and is owner-observable only."
+    ],
+    "validation_plan": {
+      "local": "EXECUTED (result in artifact agents/v3-config-posture/artifacts/check-output.txt). In the proven unshare -rn sandbox (env -i, prlimit caps, loopback only, -j 2, warm hardlink target) with synthetic 0600 fixtures: (1) autq keygen generated a signing PEM; 64-hex audit HMAC key and Google secret files chmod 600. (2) Real HTTP surface, three `autq serve` boots + curl -si /healthz: AUTQ_ENV=production (flag unset) -> 200 with strict-transport-security: max-age=31536000; includeSubDomains; AUTQ_ENV=production AUTQ_SESSION_COOKIE_SECURE=TRUE -> boots cleanly, HSTS ABSENT; AUTQ_SESSION_COOKIE_SECURE=true -> HSTS present (exact-string control); AUTQ_ENV=bogus -> 'configuration error' exit=2 (contrast). (3) In-process oneshot through the real build_router with Config::from_env() (the parsing path the test suite never covers), Google leg on the local loopback mock, file-backed sqlite: production default -> Set-Cookie '__Host-autq_session=...; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=604800' + HSTS; production+TRUE -> boots Ok, HSTS None, Set-Cookie '__Host-autq_session=...; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800' (Secure absent, __Host- retained => browsers reject the cookie: silent sign-in outage); AUTQ_ENV unset with all production fixtures -> boots as Dev, Set-Cookie 'autq_session=...; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800' (accepted by browsers, no Secure), HSTS None; staging control correct. Parse matrix: 1/yes/' false'/' true' -> false, 'true' -> true. No further local work is required for the in-app half.",
+      "deployment": "Owner-executed, non-destructive observation of their own deployment; the decisive fact is the env bytes. (1) Read /etc/autq/autq.env and /etc/autq-staging/autq-staging.env on the box (root-only) and run systemctl cat/show on both units: confirm AUTQ_ENV is exactly production (resp. staging) and AUTQ_SESSION_COOKIE_SECURE is absent or exactly the lowercase string \"true\" — any other present value confirms the live typo downgrade, an absent AUTQ_ENV line confirms the live dev-posture downgrade. (2) Optionally diff the live env against the bootstrap seed (the template with only the client id substituted): drift beyond the client id is exactly what needs review. (3) Observe the live cookie attributes non-destructively: curl -sI https://<prod-host>/login/google | grep -i set-cookie (one unauthenticated GET, no -L) — Secure absent or the plain autq_session name confirms the downgrade from the outside; the nginx-set HSTS header is present regardless of app posture (the vhost sets it always) and can no longer distinguish app state. (4) nginx -T on their host to confirm the installed vhost still matches repo truth. No traffic is generated against third parties and no probing beyond the owner own service."
+    }
+  },
+  {
+    "verdict": "rejected",
+    "fingerprint": "sudoers:fragment-does-not-authorize-vps-deploy-contract",
+    "title": "In-repo sudoers draft does not authorize the vps-deploy contract — installed grants authorize it exactly (REJECTED)",
+    "description": "The candidate claimed the deployed sudoers state for the AutQ deploy identities was unobservable: the in-repo fragment (deploy/sudoers/autq) grants systemctl/rsync verbs and never mentions vps-deploy, suggesting live deploys either fail the grant or rely on an ad-hoc widened one, and leaving open whether the documented cross-identity artifact-ownership checks exist on the box.",
+    "claimed_root_cause": "Drift between the AutQ repository's sudoers fragment and the installed /etc/sudoers.d/autq(-staging)-deploy grants: the fragment does not authorize the vps-deploy deploy contract, so either the documented CI/manual deploy path cannot run, or the live grant is broader than the documented contract and may lack the cross-identity /srv/vps-incoming artifact-ownership check.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "deploy/sudoers/autq",
+        "line": 6,
+        "scope": "deploy identity grant (draft)",
+        "description": "The draft fragment grants autq-deploy systemctl restart/status/start/stop on BOTH autq.service and autq-staging.service plus an rsync release-tree swap — no vps-deploy invocation at all, and cross-environment verbs the installed contract deliberately refuses."
+      },
+      {
+        "kind": "propagation",
+        "file": "vps-repo/autq/sudoers/autq-deploy",
+        "line": 38,
+        "scope": "installed grant (deployment truth)",
+        "description": "The installed fragment (what /etc/sudoers.d/autq-deploy actually contains per the applier manifest row autq/manifest:75) authorizes exactly /usr/local/sbin/vps-deploy autq, its --rollback, the four service verbs, nginx -t and certbot certificates — exact commands, absolute paths, no wildcards, staging never included."
+      },
+      {
+        "kind": "sink",
+        "file": "vps-repo/vps/bin/vps-deploy",
+        "line": 328,
+        "scope": "contract enforcement (deployment truth)",
+        "description": "The privileged helper implements the documented checks: the artifact must be owned by the contract's upload_user (check_artifact :328-331; autq/deploy.conf:23 upload_user=autq-deploy, autq-staging/deploy.conf:20 upload_user=autq-staging-deploy), the app argument is grammar-validated and must match the root-installed config (:230-235; vps-deploy-config.sh:142-144), the artifact path is pinned to /srv/vps-incoming/<app>.tar.gz (vps-deploy-config.sh:193-195), and /srv/vps-incoming is root:vps-upload 2775 (vps/manifest:31)."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "vps-repo/autq/sudoers/autq-deploy",
+        "line": 38,
+        "description": "Installed production grant: vps-deploy autq + --rollback + start/stop/restart/status + nginx -t + certbot certificates; header (:30-34) enumerates what the grant does NOT give, including any other app's helper invocation (including autq-staging) and any write under /etc."
+      },
+      {
+        "file": "vps-repo/autq-staging/sudoers/autq-staging-deploy",
+        "line": 30,
+        "description": "Installed staging grant: the identical per-environment scope for vps-deploy autq-staging and autq-staging.service verbs; the two identities are disjoint, matching vps docs/ACCESS.md:23-24,63-64,105-118."
+      },
+      {
+        "file": "vps-repo/vps/bin/vps-deploy",
+        "line": 230,
+        "description": "valid_app_name restricts the app argument to [a-z][a-z0-9-]*, check_root_file (:237-249) requires a regular root-owned non-group/other-writable config, and the config's app= must equal the invoked app (vps-deploy-config.sh:142-144) — a staging identity cannot reach production and vice versa."
+      },
+      {
+        "file": "vps-repo/vps/lib/vps-deploy-config.sh",
+        "line": 193,
+        "description": "The artifact path is pinned to exactly /srv/vps-incoming/<app>.tar.gz in production parsing, and check_artifact (vps-deploy:324-340) rejects artifacts not owned by the configured upload_user or group/other-writable — the cross-identity ownership check the candidate feared missing."
+      },
+      {
+        "file": "vps-repo/vps/manifest",
+        "line": 31,
+        "description": "dir|/srv/vps-incoming|root|vps-upload|2775 — the single root-owned upload ingress with a shared upload group; per-identity authorization comes from the upload_user ownership check, not from directory separation."
+      },
+      {
+        "file": "docs/DEPLOY.md",
+        "line": 7,
+        "description": "The installed host truth is the ahaqqu/vps repo (autq/ + autq-staging/: unit, vhost, deploy contract, sudoers, bootstrap); the copies in this repo's deploy/ are 'the original drafts' — the un-migrated fragment is explicitly superseded in-repo."
+      }
+    ],
+    "reason": "The deployment truth refutes the drift claim. The installed fragments — the bytes the applier puts at /etc/sudoers.d/autq-deploy and /etc/sudoers.d/autq-staging-deploy (manifest rows autq/manifest:75, autq-staging/manifest:52, root:root 0440 after visudo -cf) — authorize exactly the documented per-environment contract: vps-deploy autq(-staging), its --rollback, the four bounded service verbs, and read-only diagnostics; no wildcards, no cross-environment verbs, no timers. The vps-deploy helper validates its app argument (name grammar + app=-to-config match + root-installed-config requirement), pins the artifact to /srv/vps-incoming/<app>.tar.gz, and enforces the cross-identity ownership check (artifact owner must equal the contract's upload_user: autq-deploy for production, autq-staging-deploy for staging), with /srv/vps-incoming installed root:vps-upload 2775. Every documented check is implemented, so there is no live drift and nothing decisive remains unobservable. What remains is the stale draft at deploy/sudoers/autq — which is documentation hygiene, not a defect of the deployed target: no tooling consumes AutQ's deploy/ (the only applier is the vps repo's bin/apply installing from the vps repo), and docs/DEPLOY.md:7-9 explicitly designates deploy/ as superseded drafts and the vps repo as installed truth."
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "systemd:staging-and-prod-units-share-user-autq",
+    "title": "Staging and production AutQ instances share one UID — a staging compromise reads the production identity store",
+    "description": "Both installed systemd units run as the same unprivileged account autq:autq, and both SQLite state roots are pinned autq:autq 0700. The staging unit's sandbox (ProtectSystem=strict, ReadWritePaths limited to its own root) blocks writes but not reads, so code execution in the staging instance can read the entire production state root: users, SSO session store, in-flight authorization codes, the client registry and the audit log.",
+    "root_cause": "The host contract deliberately provisions one service account for both instances: vps autq-staging/systemd/autq-staging.service:10-11 states 'The service user is the same unprivileged autq account; ownership separation comes from the disjoint directories, not from separate uids', vps bootstrap.sh creates exactly one user (useradd autq, bootstrap.sh:135-141), and the applier manifest pins both state roots autq:autq 0700 (vps autq/manifest:112,117). Because UID is the owner of both roots, directory-level separation provides zero access separation between the instances; the unit sandbox confines writes only.",
+    "intended_behavior": "D8 environment separation: staging and production never share key material, database, admin token or Google client, and a staging compromise must not reach production identity state or forge production tokens (vps autq-staging/manifest:5-9; AutQ deploy/systemd/autq-staging.service:3-6). Achieving that with disjoint directories requires disjoint UIDs.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "vps-repo/autq-staging/systemd/autq-staging.service",
+        "line": 21,
+        "scope": "staging service identity (installed truth)",
+        "description": "User=autq / Group=autq: code execution in the staging instance — obtainable through the documented deploy contract itself (a holder of the AUTQ_STAGING_DEPLOY_KEY GitHub secret can ship a backdoored binary via vps-deploy autq-staging, which the unit executes) or via any staging RCE — runs as UID autq."
+      },
+      {
+        "kind": "propagation",
+        "file": "vps-repo/autq/manifest",
+        "line": 112,
+        "scope": "state-root ownership (installed truth)",
+        "description": "dir|/var/lib/autq|autq|autq|700: the production state root is owned by the very UID the staging process runs as, so mode 0700 grants the staging process full owner access; ProtectSystem=strict in the staging unit (autq-staging.service:33) mounts the hierarchy read-only but imposes no read restriction."
+      },
+      {
+        "kind": "sink",
+        "file": "vps-repo/autq/systemd/autq.service",
+        "line": 58,
+        "scope": "production state disclosure (installed truth)",
+        "description": "/var/lib/autq is the production SQLite (WAL) state root — autq.db with users, SSO sessions, authorization codes, the client registry and the audit log — fully readable by the compromised staging process."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "vps-repo/autq-staging/systemd/autq-staging.service",
+        "line": 21,
+        "description": "User=autq / Group=autq on the installed staging unit, identical to production's autq.service:20-21; the header comment (:10-11) documents the shared account as deliberate."
+      },
+      {
+        "file": "vps-repo/autq/bootstrap.sh",
+        "line": 135,
+        "description": "ensure_user_and_dirs creates exactly one system user (autq) and installs BOTH state roots with install -d -o autq -g autq -m 700 — no dedicated staging service user exists anywhere in the vps repo."
+      },
+      {
+        "file": "vps-repo/autq/manifest",
+        "line": 117,
+        "description": "dir|/var/lib/autq-staging|autq|autq|700 — the staging root is likewise owned by the shared UID, so the same UID owns both roots."
+      },
+      {
+        "file": "vps-repo/autq/systemd/autq.service",
+        "line": 40,
+        "description": "ProtectSystem=strict with ReadWritePaths=/var/lib/autq (:58); the staging unit mirrors this (:33, :53 ReadWritePaths=/var/lib/autq-staging) — writes are namespace-confined to the instance's own root, reads are unrestricted, and neither unit sets ProtectProc/HideProcesses."
+      },
+      {
+        "file": "vps-repo/docs/ACCESS.md",
+        "line": 140,
+        "description": "Documents the design: service user `autq` runs autq.service AND autq-staging.service and owns /var/lib/autq and /var/lib/autq-staging."
+      },
+      {
+        "file": "deploy/systemd/autq-staging.service",
+        "line": 4,
+        "description": "AutQ's own D8 claim the deployed topology must uphold: 'staging and production NEVER share ... the SQLite database ... — a staging compromise must not forge production tokens'; the shared UID breaks the state-confidentiality half of this claim."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "authorization_role",
+        "description": "The attacker needs code execution as UID autq via the staging instance: the staging deploy identity is a standing path (AutQ docs/DEPLOY.md:51-62 — AUTQ_STAGING_DEPLOY_KEY is a GitHub Actions secret, and the contract exists precisely to let that identity swap and restart an arbitrary staging binary), as is any staging RCE."
+      },
+      {
+        "kind": "system_configuration",
+        "description": "Both installed units share the autq account by deliberate design and both state roots are autq:autq 0700; ProtectSystem=strict confines writes but never reads."
+      },
+      {
+        "kind": "environmental_dependency",
+        "description": "The write avenue via /proc/<prod-pid>/root and any cross-unit read of /run/credentials/autq.service (prod signing key/admin token) depend on kernel ptrace policy and systemd credential-mount visibility on the box — host-runtime facts not settled by either repository; they are noted as potential escalations, not demonstrated impact."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "An attacker holding the staging deploy identity (a leaked AUTQ_STAGING_DEPLOY_KEY GitHub Actions secret) or with any code execution inside autq-staging.service runs as UID autq. Because the production state root /var/lib/autq is owned by that same UID with mode 0700, the attacker opens the production SQLite database directly — no kernel, systemd or root privilege needed — and reads every production user, SSO session cookie, in-flight authorization code, registered client and audit row.",
+      "payloads": [
+        "tar -czf autq.tar.gz -C target/release autq && rsync -a autq.tar.gz autq-staging-deploy@box:/srv/vps-incoming/ && ssh autq-staging-deploy 'sudo -n /usr/local/sbin/vps-deploy autq-staging' — a backdoored staging binary yields UID-autq code execution through the documented contract",
+        "as UID autq on the box: open /var/lib/autq/autq.db (+ autq.db-wal / autq.db-shm) with any SQLite reader"
+      ],
+      "instructions": [
+        "Obtain code execution inside the staging unit (deploy a malicious artifact with the staging deploy identity, or exploit staging).",
+        "As that process (UID autq), list and read /var/lib/autq/ — the 0700 mode is the owner's full grant, and the staging unit's mount namespace does not restrict reads.",
+        "Exfiltrate the production users/session/code/client tables from autq.db; direct writes to /var/lib/autq remain blocked by ProtectSystem=strict + ReadWritePaths=/var/lib/autq-staging."
+      ],
+      "observed_result": "Actual deployed configuration facts read from the vps checkout (953a4b5, tracked-clean; provisioning 8592a95 / PR #41, 2026-11-14, matching AutQ docs/DEPLOY.md:29): both installed units carry User=autq / Group=autq (autq/systemd/autq.service:20-21, autq-staging/systemd/autq-staging.service:21-22); both state roots are pinned autq:autq 0700 by the applier manifest (autq/manifest:112,117); bootstrap.sh creates a single shared service user and installs both roots -o autq -g autq -m 700 (bootstrap.sh:135-141); the staging unit's only writable path is /var/lib/autq-staging (ReadWritePaths, :53) under ProtectSystem=strict (:33), leaving reads of /var/lib/autq unrestricted. Demonstrated effect: a staging process can read the full production identity store; writes to production state remain namespace-blocked, and prod key/admin-token material (/etc/autq/secrets is root 0700, unreadable to UID autq; only LoadCredential copies at /run/credentials/autq.service could expose it, whose cross-unit reachability is a runtime fact not settled here) are not part of the demonstrated result."
+    },
+    "remediation": {
+      "strategy": "Split the instances onto dedicated system users so the 0700 directory boundaries become real UID boundaries: create an autq-staging service account, hand it /var/lib/autq-staging, and run autq-staging.service as that user; optionally add ProtectProc=invisible to both units so /proc cross-visibility of the sibling process is also removed. The deploy contract, sudoers fragments and Access doc need the matching name updates (the fix lands in the ahaqqu/vps repo, the installed-truth owner).",
+      "code_changes": [
+        {
+          "file_name": "vps-repo/autq-staging/systemd/autq-staging.service",
+          "fixed_code": "User=autq-staging\nGroup=autq-staging"
+        },
+        {
+          "file_name": "vps-repo/autq/manifest",
+          "fixed_code": "dir|/var/lib/autq-staging|autq-staging|autq-staging|700"
+        },
+        {
+          "file_name": "vps-repo/autq/bootstrap.sh",
+          "fixed_code": "if ! id -u autq-staging >/dev/null 2>&1; then\n    useradd --system --home-dir /var/lib/autq-staging --shell /usr/sbin/nologin autq-staging\nfi"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "Exploitation requires code execution as UID autq in the staging instance; the staging deploy key held as a GitHub Actions secret and the internet-facing staging vhost are standing paths to that position, but a prior compromise of the CI secret or a staging vulnerability is still required."
+      },
+      "impact": {
+        "score": "high",
+        "reason": "Full confidentiality loss of the production identity store: every SSO user record and session cookie (fleet-wide impersonation), in-flight authorization codes, the client registry and the audit log are readable; writes to production state stay blocked and prod signing-key forgery is NOT demonstrated (root-owned secret sources + unverified cross-unit credential-dir reachability)."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "The installed truth is explicit and dated to the provisioning commit: both units name the same User=/Group=, the manifest pins both roots to the same owner, bootstrap creates exactly one user, and the staging unit's own header documents the shared account as deliberate; the read capability follows directly from UID-ownership plus the absence of any read restriction."
+    }
+  },
+  {
+    "verdict": "rejected",
+    "fingerprint": "systemd:unit-drafts-lack-umask-state-db-default-perms",
+    "title": "Unit drafts set no UMask, so the identity database would be created with default 0644 permissions on a host following the drafts (REJECTED: installed units set UMask=0077 and 0700 state roots)",
+    "description": "Verified in-repo: neither deploy/systemd/autq.service (hardening block lines 33-49) nor autq-staging.service (lines 28-42) sets UMask=, and src/state.rs:63-81 builds SqliteConnectOptions from AUTQ_DB_URL (mode=rwc per deploy/env/autq.env.example:15) with no file-mode control, so sqlx/sqlite creates the SQLite file (holding sessions, users, codes, clients, audit log) under the ambient umask. Local sandbox execution of the exact boot creation path (connect_pool + migrations + tower-sessions store migrate, src/main.rs:123-129) observed 0644 for autq.db/-wal/-shm under umask 0022 and 0600 under 0077. However the candidate's boundary claim — that the shared VPS ends up with a world-readable identity DB readable by every local account — is refuted at the effective deployment object: the ahaqqu/vps repo (designated 'installed host truth' by AutQ docs/DEPLOY.md:7-9, checked out locally) installs units that set UMask=0077 (production line 55, staging line 50) from the very first commit 8592a95/PR #41 (2026-11-14, the same PR that provisioned the host per DEPLOY.md:29, so no DB file can predate the umask), the applier manifest pins both state roots to autq:autq 0700, and bootstrap.sh runs umask 077. The residual in-repo fact is draft-vs-installed drift in artifacts DEPLOY.md:7-9 explicitly supersede ('the copies in this repo's deploy/ are the original drafts'), with the installed side strictly stronger than the drafts.",
+    "claimed_root_cause": "the systemd drafts omit UMask=0077 and the application relies on the ambient umask when sqlx creates the database, so identity state lands world-readable by default on any host following the drafts.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "deploy/systemd/autq.service",
+        "line": 33,
+        "scope": "deploy/cloud unit draft",
+        "description": "Draft production unit's sandbox block (lines 33-49) verified to contain no UMask= (staging draft deploy/systemd/autq-staging.service lines 28-42 likewise) — the candidate's in-repo premise is accurate."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/state.rs",
+        "line": 67,
+        "scope": "database creation",
+        "description": "db_url.parse::<SqliteConnectOptions>() sets only journal_mode/synchronous/busy_timeout/foreign_keys — no file-permission control; creation follows the process umask. Locally demonstrated in the sandbox: the exact main.rs:123-129 sequence produced autq.db/-wal/-shm at 0644 under umask 0022 and 0600 under 0077."
+      },
+      {
+        "kind": "sink",
+        "file": "src/main.rs",
+        "line": 123,
+        "scope": "state file on disk",
+        "description": "Claimed boundary effect: serve() -> connect_pool creates /var/lib/autq/autq.db with mode from the ambient umask. REFUTED for the deployed host: the installed units (vps autq/systemd/autq.service:55, autq-staging line 50) set UMask=0077 since first provisioning (commit 8592a95/PR #41, 2026-11-14), and the applier manifest pins both state roots to autq:autq 0700 (manifest lines 112/117), so the file is created 0600 inside a 0700 directory and no other local account can read it."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "deploy/systemd/autq.service",
+        "line": 33,
+        "description": "Full option list verified: no UMask= in either draft unit (staging draft same); ReadWritePaths=/var/lib/autq at line 46."
+      },
+      {
+        "file": "src/state.rs",
+        "line": 67,
+        "description": "Creation path verified: SqliteConnectOptions from AUTQ_DB_URL with no file-mode control; ensure_parent_dir (lines 85-103) also umask-dependent."
+      },
+      {
+        "file": "src/main.rs",
+        "line": 106,
+        "description": "Project's own restrictive-mode convention confirmed: keygen writes signing keys 0600 from creation; deploy/backup/autq-backup.sh:22 sets umask 077."
+      },
+      {
+        "file": "vps-repo/autq/systemd/autq.service",
+        "line": 55,
+        "description": "EFFECTIVE DEPLOYMENT OBJECT (AutQ docs/DEPLOY.md:7-9 names the ahaqqu/vps repo 'the installed host truth'): installed production unit sets UMask=0077; staging unit autq-staging/systemd/autq-staging.service:50 identical. git log -S shows UMask=0077 introduced by the first commit 8592a95 (PR #41, 2026-11-14 13:04 +0700) — the same PR DEPLOY.md:29 records as first provisioning — and never removed; no DB can predate it."
+      },
+      {
+        "file": "vps-repo/autq/manifest",
+        "line": 112,
+        "description": "Applier manifest declaratively pins dir|/var/lib/autq|autq|autq|700 (line 117 same for /var/lib/autq-staging); bootstrap.sh:141 install -d 700 the state root and bootstrap.sh:40 runs umask 077. Directory is 0700 regardless of file modes, making co-tenant readability moot."
+      },
+      {
+        "file": "agents/v3-umask-db-perms/artifacts/check-output.txt",
+        "line": 1,
+        "description": "Local sandbox execution (proven recipe: unshare -rn, env -i, prlimit caps, warm artifacts): exact boot creation path yields autq.db/-wal/-shm 0644 under umask 0022 and 0600 under umask 0077; commands, inputs, limits, and observed outputs recorded."
+      }
+    ],
+    "reason": "Every in-repo citation and the creation mechanics were verified accurate and the 0644-under-default-umask behavior was locally reproduced — but the candidate's claimed impact on the shared VPS is refuted by the effective deployment object: the installed units set UMask=0077 (from the first provisioning commit, before any DB existed), the applier manifest enforces 0700 state roots, and bootstrap runs umask 077, so the sink 'autq.db created 0644 readable by every local account' never fires on the deployed host. The remaining fact — AutQ-repo drafts omit UMask= — is drift in draft artifacts that docs/DEPLOY.md:7-9 explicitly supersede ('the copies in this repo's deploy/ are the original drafts'), and the installed side is strictly stronger than the drafts. Source and deployment evidence refute the trace; the live on-disk ls -l remains owner-observable only, but the locally demonstrated 0077 behavior plus the manifest-pinned 0700 roots leave no exposure path for any co-tenant account."
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "time-anchor:epoch-zero-fail-open-fallback",
+    "title": "Shared time anchors degrade to epoch-zero sentinels instead of failing closed, vacating code-TTL, session-cap, and tombstone-retention enforcement under a host clock failure",
+    "description": "The three shared time anchors degrade instead of failing closed: now_ms() and token::now_unix() return unwrap_or(0) when the host clock is before UNIX_EPOCH (src/util/time.rs:20, src/oidc/token.rs:35), and now_iso8601() falls back to the '1970-01-01T00:00:00Z' sentinel on format failure (time.rs:11). The anchors are settled zero-arg SystemTime readers - unreachable by any protocol input - so the defect is entered only while the OS presents a degraded clock, and the affected principal is the operator's own deployment, not an attacker-reachable boundary. Within such a window: (1) the 60s authorization-code TTL becomes unenforceable - both the route pre-check (token_authcode.rs:83) and the transactional predicate (codes.rs:97) treat every persisted code as unexpired at now = 0, so a lapsed-but-unconsumed code regains consumability and the sweeper (codes.rs:76-78) removes nothing; unlike the other variants this does not self-heal, because a consumed verdict is committed and the minted token runs its normal TTL; (2) the §4.5 session absolute cap is a saturated no-op for every session while the window lasts (now_ms().saturating_sub(created_ms) = 0 at home.rs:47); sessions created inside the window carry created_at = 0 (google.rs:226) and are destroyed fail-closed at recovery; (3) a tombstone written inside the window carries expires_at = 90 days in 1970 terms (deletions.rs:116) and is dead the moment the clock recovers (deletions.rs:144), collapsing the anti-resurrection guard for that mapping. Post-recovery behavior is fail-closed in variants 2 and 3.",
+    "claimed_root_cause": "the time helpers degrade to epoch-zero sentinels (unwrap_or(0) at src/util/time.rs:20 and src/oidc/token.rs:35; the '1970-01-01T00:00:00Z' string sentinel at time.rs:11) and downstream predicates treat sentinel 0 as a valid 'now', making time-comparison verdicts vacuous rather than rejecting - contradicting the repo's fail-closed rule (no silent fallbacks) and its own abort precedent for hard system dependencies (src/util.rs:14-15 and :50-51, getrandom .expect with the 'failing open would be worse than aborting' rationale).",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/oidc/token.rs",
+        "line": 35,
+        "scope": "src/oidc/token.rs now_unix(); same pattern at src/util/time.rs:20 now_ms and time.rs:11 now_iso8601",
+        "description": "Degraded anchor read: now_unix() returns the epoch-zero sentinel 0 via unwrap_or(0) when the host clock is before UNIX_EPOCH. Zero-arg SystemTime reader, unreachable by any protocol input; entered only when the OS presents a degraded clock."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/routes/authorize.rs",
+        "line": 172,
+        "scope": "authorize route mint clock",
+        "description": "Authorization-code mint reads the anchor as `now` and persists expires_at = now + 60s (store::codes::insert, codes.rs:54). Codes minted before a degraded window keep real expiries; codes minted inside it carry expires_at = 60."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/routes/token_authcode.rs",
+        "line": 236,
+        "scope": "/token grant consumption clock",
+        "description": "The grant route re-reads the same anchor for the pre-transaction fast-path check (line 83: expires_at < now, vacuous at now = 0) and passes it into the transactional consume at line 239."
+      },
+      {
+        "kind": "sink",
+        "file": "src/store/codes.rs",
+        "line": 97,
+        "scope": "consume_in_tx verdict predicate",
+        "description": "UPDATE ... WHERE consumed = 0 AND expires_at >= ? with the degraded ? = 0 is satisfied by every persisted unconsumed code: a lapsed-but-unconsumed code regains consumability, the route commits and mints tokens. Demonstrated locally (parameterized): verdict false at the real anchor, true with committed consumed=1 at anchor 0."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/oidc/token.rs",
+        "line": 35,
+        "description": ".unwrap_or(0) returns the epoch-zero sentinel as `now` on a pre-epoch host clock instead of erroring."
+      },
+      {
+        "file": "src/util/time.rs",
+        "line": 20,
+        "description": "now_ms() degrades identically via unwrap_or(0); time.rs:11 adds the '1970-01-01T00:00:00Z' string sentinel on RFC 3339 format failure."
+      },
+      {
+        "file": "src/store/codes.rs",
+        "line": 54,
+        "description": "expires_at = anchor + CODE_TTL_SECS (60) persisted at mint; the hourly sweeper (codes.rs:76-78, expires_at < now) removes nothing while the anchor reads 0."
+      },
+      {
+        "file": "src/store/codes.rs",
+        "line": 97,
+        "description": "Consume predicate `consumed = 0 AND expires_at >= ?` is vacuously satisfied at ? = 0 - demonstrated in-sandbox: lapsed code verdict false at the real anchor, true with committed consumed=1 at anchor 0."
+      },
+      {
+        "file": "src/routes/token_authcode.rs",
+        "line": 239,
+        "description": "Production consume call passes the route-read anchor into consume_in_tx; the commit on a won verdict at :240-242 makes the consumption final, so the code-TTL variant does not self-heal."
+      },
+      {
+        "file": "src/routes/home.rs",
+        "line": 47,
+        "description": "Session absolute cap: now_ms().saturating_sub(created_ms) is 0 during a degraded window, so the cap is a no-op for every session while it lasts; sessions created in the window carry created_at = 0 (google.rs:226) and are destroyed fail-closed at recovery."
+      },
+      {
+        "file": "src/store/deletions.rs",
+        "line": 116,
+        "description": "Tombstone expires_at = anchor + 90 days; a tombstone written at anchor 0 is already expired relative to any real post-recovery now (deletions.rs:144), collapsing the anti-resurrection guard for that mapping."
+      },
+      {
+        "file": "src/util.rs",
+        "line": 15,
+        "description": "The repo's own abort precedent for a hard system dependency: getrandom::fill(...).expect(\"system randomness unavailable\") with the comment that failing open 'would be worse than aborting' (same pattern at util.rs:51) - the time anchors fail open instead."
+      },
+      {
+        "file": "deploy/systemd/autq.service",
+        "line": 10,
+        "description": "The shipped production unit draft orders After=network-online.target only, with no time-sync.target ordering (the installed units in the vps repo carry the same shape), so the deployment artifact does not prevent a boot-completing-before-first-sync window (plausibility, not establishment)."
+      }
+    ],
+    "blockers": [
+      "Deployment plausibility is decisive and outside source: whether the installed VPS can present a pre-epoch clock to the autq process (RTC failure, timesync loss at boot, boot completing before first sync) is owner-observed. Source-visible only in part: the unit drafts and the installed units order only After=network-online.target (no time-sync.target ordering anywhere in either repo), which makes the boot window plausible but does not establish it on the live host.",
+      "The proven sandbox has no CAP_SYS_TIME and a time namespace virtualizes only CLOCK_MONOTONIC/CLOCK_BOOTTIME, never CLOCK_REALTIME, so end-to-end degraded-clock behavior (the /token route accepting a lapsed code with the process clock actually pre-epoch) is not locally observable; only the parameterized predicate-level demonstration was run (artifact agents/v3-time-anchor/artifacts/check-output.txt: verdict false at the real anchor, true with committed consumed=1 at anchor 0).",
+      "The session-cap (home.rs:47) and tombstone (deletions.rs:116/144) variants read the anchor through zero-arg internal calls, so pinning their degraded behavior locally would require a clock-seam (parameterized anchor) refactor that does not exist in the target; their degraded behavior is established by source reading only."
+    ],
+    "validation_plan": {
+      "local": "Done (artifact agents/v3-time-anchor/artifacts/check-output.txt): in the scratch sandbox, persist auth_codes rows via store::codes::insert at the real mint anchor, backdate expires_at to real_now - 10, and call the public consume_in_tx(&mut tx, hash, anchor) - control anchor = token::now_unix() rejects the lapsed code (verdict false, row stays unconsumed); degraded anchor = 0 consumes it (verdict true, committed consumed=1, mirroring the route's commit step at token_authcode.rs:240-242). Remaining local work, only if pursued further: introduce a scratch-only clock seam (pass the anchor in through AppState or the session/tombstone store calls) and re-run the same parameterized demonstration for the session-cap comparison (now_ms = 0 never exceeds the cap) and tombstone expiry (0 + 90 days < any real now) - scratch-only, no writes to the target repo.",
+      "deployment": "Owner-executed, non-destructive: (1) confirm clock discipline on the installed host - timedatectl reports the system clock synchronized with the NTP service active, the RTC is not left pre-epoch after a power loss, and the autq units are ordered after time sync (both repos' units currently order only After=network-online.target; adding time-sync.target ordering is the cheap hardening); (2) if a pre-epoch boot window is plausible, the owner may rehearse on their own staging host only: present a pre-epoch clock at boot (broken timesync or a staging RTC reset), complete one OIDC round-trip, and observe whether /token accepts a >60s-lapsed code during the window; restore correct time afterward. Never rehearse against production data."
+    }
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "workflows:third-party-actions-pinned-by-mutable-tag",
+    "title": "Credential-holding deploy workflows execute third-party actions at mutable tags, not immutable commit SHAs",
+    "description": "All 12 uses: occurrences across the three workflows — 5 distinct action@ref pairs: actions/checkout@v4 (ci.yml:12, deploy-staging.yml:35, promote-prod.yml:34), actions/upload-artifact@v4 (deploy-staging.yml:38, promote-prod.yml:37), actions/download-artifact@v4 (deploy-staging.yml:51, :87; promote-prod.yml:52, :68, :102), dtolnay/rust-toolchain@stable (ci.yml:14), Swatinem/rust-cache@v2 (ci.yml:18) — are resolved by mutable refs; none is a 40-hex commit SHA. Whoever can influence the content those tags resolve to gains code execution in a job whose workspace becomes the released artifact (upload-artifact runs in the build job whose target/release/autq output is tarred and rsynced to the box) and in the deploy job that later writes the SSH deploy key (download-artifact@v4 at promote-prod.yml:68 runs in the same deploy-prod job that materializes AUTQ_DEPLOY_KEY at :73 and rsyncs the artifact at :93). In-repo containment (permissions: contents: read; per-step secret env) limits only the GITHUB_TOKEN, not third-party action code, which executes with full access to its step's runner environment and can tamper with the built binary before upload. Whether any hosted-side control (allowed-actions policy, tag protection, private-repo role model) narrows this is not source-visible.",
+    "claimed_root_cause": "Release-critical workflows resolve third-party code by mutable tags (actions/checkout@v4, actions/upload-artifact@v4, actions/download-artifact@v4, dtolnay/rust-toolchain@stable, Swatinem/rust-cache@v2) instead of pinning to immutable commit SHAs, so the code executed inside the artifact-producing and deploy-key-holding jobs is not fixed by the repository.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": ".github/workflows/deploy-staging.yml",
+        "line": 35,
+        "scope": "build job (release artifact producer)",
+        "description": "actions/checkout@v4 executes third-party code at a mutable major tag as the first step of the job that builds target/release/autq for release."
+      },
+      {
+        "kind": "propagation",
+        "file": ".github/workflows/deploy-staging.yml",
+        "line": 38,
+        "scope": "build job (release artifact producer)",
+        "description": "actions/upload-artifact@v4 (mutable tag) packages target/release/autq and target/release/autq-smoke into the autq-binaries artifact; action code here can alter or replace the artifact contents that later become the released binary."
+      },
+      {
+        "kind": "propagation",
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 68,
+        "scope": "deploy-prod job (holds AUTQ_DEPLOY_KEY)",
+        "description": "actions/download-artifact@v4 (mutable tag) executes in the same job that then materializes the production deploy key (SSH_KEY env at :73, key file written at :77) — compromise here reaches key material directly."
+      },
+      {
+        "kind": "sink",
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 93,
+        "scope": "deploy-prod job (privileged execution on production host)",
+        "description": "The artifact tarball is rsynced under the deploy identity toward the box (rsync at :93) and swapped into service by sudo vps-deploy at :95; code execution via any mutable tag reaches either deploy-key exfiltration or execution of a backdoored binary on the production host."
+      }
+    ],
+    "evidence": [
+      {
+        "file": ".github/workflows/deploy-staging.yml",
+        "line": 35,
+        "description": "actions/checkout@v4 — mutable tag, not a 40-hex SHA."
+      },
+      {
+        "file": ".github/workflows/deploy-staging.yml",
+        "line": 38,
+        "description": "actions/upload-artifact@v4 — mutable tag; packages target/release/autq and autq-smoke as the released artifact."
+      },
+      {
+        "file": ".github/workflows/deploy-staging.yml",
+        "line": 51,
+        "description": "actions/download-artifact@v4 — mutable tag, in the deploy-staging job before the staging deploy key is written at :58-70."
+      },
+      {
+        "file": ".github/workflows/deploy-staging.yml",
+        "line": 87,
+        "description": "actions/download-artifact@v4 — mutable tag, in the gate-2-prober job that executes the downloaded binary (chmod +x autq-smoke; ./autq-smoke at :92-93)."
+      },
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 34,
+        "description": "actions/checkout@v4 — mutable tag in the production build job."
+      },
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 37,
+        "description": "actions/upload-artifact@v4 — mutable tag packaging the production artifact."
+      },
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 52,
+        "description": "actions/download-artifact@v4 — mutable tag in the gate-2-precondition job that executes the downloaded binary."
+      },
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 68,
+        "description": "actions/download-artifact@v4 — mutable tag in the deploy-prod job; same job writes AUTQ_DEPLOY_KEY (env at :73, file at :77) and rsyncs toward prod at :93."
+      },
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 102,
+        "description": "actions/download-artifact@v4 — mutable tag in the post-deploy gate-2-prod job that executes the downloaded binary."
+      },
+      {
+        "file": ".github/workflows/ci.yml",
+        "line": 14,
+        "description": "dtolnay/rust-toolchain@stable — mutable branch tag, executes third-party code on every branch push and PR; ci.yml also has no permissions block, so default token permissions apply."
+      },
+      {
+        "file": ".github/workflows/ci.yml",
+        "line": 18,
+        "description": "Swatinem/rust-cache@v2 — mutable major tag (no secrets in ci.yml, but action code runs unconfined on the runner)."
+      },
+      {
+        "file": ".github/workflows/promote-prod.yml",
+        "line": 5,
+        "description": "In-repo statement that required-reviewers environment rules are not implemented (need a paid plan for private repos) — the manual workflow_dispatch is the only approval gate; live protection settings remain owner-observed."
+      }
+    ],
+    "blockers": [
+      "Hosted Actions settings are not in the repository: .github contains only workflows/{ci,deploy-staging,promote-prod}.yml — no .github/settings.yml, no dependabot.yml, no CODEOWNERS, no actions allowlist/policy file, no .github/actions/ composite-action directory — so whether an org/repo allowed-actions policy restricts which third-party actions may run, the repo visibility, and the collaborator role model are GitHub-side facts an owner must observe.",
+      "Whether the five upstream action tags (actions/checkout@v4, actions/upload-artifact@v4, actions/download-artifact@v4, dtolnay/rust-toolchain@stable, Swatinem/rust-cache@v2) are movable or already point at attacker-influenced content is a third-party GitHub-hosted fact, not determinable from this repository's source.",
+      "Branch and environment protection settings are owner-observed configuration; in-repo evidence (promote-prod.yml:4-5) documents that required-reviewers environment rules are NOT implemented because they need a paid plan for private repos, making manual dispatch the only approval — but the live Settings state cannot be confirmed from source."
+    ],
+    "validation_plan": {
+      "local": "Source-only and already executed (see artifact agents/v3-action-pinning/artifacts/check-output.txt): enumerate every uses: ref in .github/workflows/*.yml — exactly 12 occurrences across 5 distinct action@ref pairs, none a 40-hex SHA; confirm no local composite actions (no uses: ./), no actions allowlist/policy file (.github holds only the three workflows; no settings.yml/dependabot.yml/CODEOWNERS), and no SHA pinning anywhere else in the repo. Regression check to add after remediation: a CI step that fails any uses: line whose ref is not a full 40-hex commit SHA.",
+      "deployment": "Owner-observed, non-destructive configuration work: (1) pin every uses: ref to the full 40-hex commit SHA of the currently intended release and record the SHA-to-version mapping in a per-line comment; (2) in GitHub Settings → Actions → General, observe whether 'Allow all actions and reusable workflows' or an allowlist is selected, and if an allowlist exists, restrict it to the five pinned actions by SHA; (3) in Settings → Environments and branch rulesets, observe whether any required-reviewers/deployment-protection or branch-protection rule exists for main and the prod deploy (promote-prod.yml:4-5 states none is implemented — dispatch-by-hand is currently the only approval); (4) observe repo visibility and the collaborator/role model in Settings; (5) verify at pin time that each upstream tag still points at the SHA being pinned. No requests are sent to any deployed endpoint; all steps are read-only GitHub settings observations plus the owner's own pinning commit."
+    }
+  }
+]
