@@ -36,10 +36,14 @@ jobs:
       - name: Build release binaries
         # Stamp the build identity (§8 gate binding, audit 2026-11-15 #6):
         # the prober's --expected-build compares /healthz against the exact
-        # artifact being gated.
-        run: |
-          export AUTQ_BUILD_COMMIT=$(git rev-parse HEAD)
-          cargo build --release --bin autq --bin autq-smoke
+        # artifact being gated. Injected via the step env, NOT
+        # $(git rev-parse HEAD): in the container the workspace uid trips
+        # git's dubious-ownership check, which silently stamped an empty
+        # commit on 2026-11-15 — the build-identity gate refused it
+        # (build= expected=<sha>), exactly as designed.
+        env:
+          AUTQ_BUILD_COMMIT: ${{ github.sha }}
+        run: cargo build --release --bin autq --bin autq-smoke
       - uses: actions/upload-artifact@v4
         with:
           name: autq-binaries
