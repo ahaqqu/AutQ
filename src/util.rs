@@ -57,9 +57,6 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Constant-time-ish equality: compare SHA-256 digests instead of raw bytes so
-/// timing leaks nothing about *where* two secrets differ. (For hash-vs-hash
-/// comparison this is the standard no-`subtle` pattern.)
 pub mod time;
 
 /// Percent-encode a query-string component (RFC 3986 unreserved kept:
@@ -78,6 +75,9 @@ pub fn percent_encode_component(value: &str) -> String {
     out
 }
 
+/// Constant-time-ish equality: compare SHA-256 digests instead of raw bytes so
+/// timing leaks nothing about *where* two secrets differ. (For hash-vs-hash
+/// comparison this is the standard no-`subtle` pattern.)
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     use sha2::{Digest, Sha256};
     let ha = Sha256::digest(a);

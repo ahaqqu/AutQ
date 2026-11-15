@@ -5,10 +5,13 @@
 //! `governor` in-process token buckets keyed by (scope, client IP) — §4.13
 //! is explicit that this is per-process: scale up, never out. The client IP
 //! is the socket peer, **except** that a loopback peer's `X-Forwarded-For`
-//! is trusted one hop: in the deployed topology (nginx on 127.0.0.1, A7)
-//! the socket peer is nginx for every public request, and nginx *overwrites*
-//! XFF with `$remote_addr`, so the first XFF value is the real client and
-//! cannot be spoofed. Direct (unproxied) clients key on their own peer IP;
+//! is trusted one hop. That trust is safe ONLY while nginx sets
+//! `proxy_set_header X-Forwarded-For $remote_addr` (overwrite): with the
+//! append-style `proxy_add_x_forwarded_for` the first XFF value would be
+//! client-controlled and the bucket keys spoofable. This repo does not own
+//! the nginx config (host truth lives in ahaqqu/vps) — verify the overwrite
+//! directive there before trusting the deployed behavior (audit
+//! 2026-11-15 L20). Direct (unproxied) clients key on their own peer IP;
 //! in-process calls without a peer fall back to one shared bucket — the
 //! safe direction: stricter, not looser.
 

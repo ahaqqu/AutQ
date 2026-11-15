@@ -78,6 +78,32 @@ fn mint_assertion(keys: &ClientKeys, client_id: &str, exp_offset: i64) -> String
     jsonwebtoken::encode(&header, &claims, &keys.encoding).unwrap()
 }
 
+/// `iat` omitted entirely (audit 2026-11-15 L4): the lifetime guard must not
+/// silently pass it — otherwise an assertion with a far-out `exp` and no
+/// `iat` is bounded by `exp` alone, not by the ≤ 1 h window.
+#[derive(Serialize)]
+struct AssertionClaimsNoIat<'a> {
+    iss: &'a str,
+    sub: &'a str,
+    aud: Vec<&'a str>,
+    exp: u64,
+    jti: String,
+}
+
+fn mint_assertion_without_iat(keys: &ClientKeys, client_id: &str, exp_offset: i64) -> String {
+    let now = autq::oidc::token::now_unix() as i64;
+    let claims = AssertionClaimsNoIat {
+        iss: client_id,
+        sub: client_id,
+        aud: vec![ISSUER],
+        exp: (now + exp_offset) as u64,
+        jti: autq::util::b64url_encode(&autq::util::random_bytes(12)),
+    };
+    let mut header = Header::new(Algorithm::ES256);
+    header.kid = Some("client-test-key-1".to_owned());
+    jsonwebtoken::encode(&header, &claims, &keys.encoding).unwrap()
+}
+
 async fn register_service_client(
     app: &axum::Router,
     client_id: &str,
@@ -302,13 +328,23 @@ async fn bad_assertions_fail_closed() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+    // `iat` missing with a valid-window `exp` — required claim (L4): the
+    // lifetime guard has no arithmetic to do, so the assertion must fail.
+    let (status, _) = token_request(
+        &app,
+        None,
+        &assertion_body(&mint_assertion_without_iat(&keys, "dokumenq-svc", 600)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
     // Audit carries the denials.
     let rows = autq::audit::recent(&state, 50).await.unwrap();
     assert_eq!(
         rows.iter()
             .filter(|r| r.action == "token.m2m" && r.result == "denied")
             .count(),
-        3
+        4
     );
 
     mock.shutdown().await;

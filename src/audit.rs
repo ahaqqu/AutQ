@@ -70,7 +70,7 @@ pub async fn record(state: &AppState, event: AuditEvent<'_>) {
     }
 }
 
-/// Test/ops helper: read recent audit rows (ordered oldest-first).
+/// Test/ops helper: read recent audit rows (newest first, `id DESC`).
 pub async fn recent(state: &AppState, limit: i64) -> Result<Vec<AuditRow>, crate::error::AppError> {
     let rows = sqlx::query_as(
         "SELECT ts, actor, action, client_id, subject_tag, ip, result, detail \

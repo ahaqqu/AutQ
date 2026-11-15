@@ -2,13 +2,17 @@
 //!
 //! §4.9 item 16: secrets never live in the process environment. Secret values are
 //! read from files (`AUTQ_*_FILE`); on the VPS these are 0600 root-owned files
-//! delivered via systemd `LoadCredential=` (`$CREDENTIALS_DIRECTORY`).
+//! delivered via systemd `LoadCredential=` (`$CREDENTIALS_DIRECTORY`). The file
+//! IO and the 0600 policy live in [`crate::secrets`]; env-file loading in
+//! [`crate::envfile`] (audit 2026-11-15 L10: this module parses, it no longer
+//! touches secret files).
 
 use std::fmt;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::error::{AppError, AppResult};
+use crate::secrets::{random_key, read_key_file, read_secret_file};
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 const DEFAULT_PUBLIC_URL: &str = "http://127.0.0.1:8080";
@@ -289,145 +293,5 @@ fn env_opt_str(name: &str) -> Option<String> {
     match std::env::var(name) {
         Ok(value) if !value.trim().is_empty() => Some(value),
         _ => None,
-    }
-}
-
-/// Read a secret file's trimmed contents (client secrets, keys).
-fn read_secret_file(path: &Path) -> AppResult<String> {
-    check_secret_permissions(path)?;
-    let raw = std::fs::read_to_string(path)
-        .map_err(|err| AppError::Config(format!("cannot read {}: {err}", path.display())))?;
-    let trimmed = raw.trim().to_owned();
-    if trimmed.is_empty() {
-        return Err(AppError::Config(format!("{} is empty", path.display())));
-    }
-    Ok(trimmed)
-}
-
-/// Read a secret file into exactly 32 key bytes (hex or raw).
-fn read_key_file(path: &Path) -> AppResult<[u8; 32]> {
-    let trimmed = read_secret_file(path)?;
-    let bytes = if trimmed.len() == 64 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-        (0..32)
-            .map(|i| {
-                u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16).map_err(|err| {
-                    AppError::Config(format!("bad hex in {}: {err}", path.display()))
-                })
-            })
-            .collect::<Result<Vec<u8>, AppError>>()?
-    } else {
-        let bytes = trimmed.as_bytes();
-        if bytes.len() < 32 {
-            return Err(AppError::Config(format!(
-                "{}: key material too short (need ≥ 32 bytes)",
-                path.display()
-            )));
-        }
-        bytes[..32].to_vec()
-    };
-    let mut key = [0u8; 32];
-    key.copy_from_slice(&bytes);
-    Ok(key)
-}
-
-pub(crate) fn check_secret_permissions(path: &Path) -> AppResult<()> {
-    let credentials_dir = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
-    check_secret_permissions_in(path, credentials_dir.as_deref())
-}
-
-fn check_secret_permissions_in(path: &Path, credentials_dir: Option<&Path>) -> AppResult<()> {
-    use std::os::unix::fs::PermissionsExt;
-    // systemd LoadCredential= files are exempt from the 0600 rule: their mode
-    // is systemd-managed (0440 on Debian 12) and the isolation comes from the
-    // per-unit mount namespace — only the unit can see /run/credentials/<unit>
-    // at all. The 0600 rule (§4.9 item 7) governs operator-managed secret
-    // files on the host filesystem, outside any credentials directory.
-    if credentials_dir.is_some_and(|dir| path.starts_with(dir)) {
-        return Ok(());
-    }
-    let meta = std::fs::metadata(path)
-        .map_err(|err| AppError::Config(format!("cannot stat {}: {err}", path.display())))?;
-    let mode = meta.permissions().mode();
-    if mode & 0o077 != 0 {
-        return Err(AppError::Config(format!(
-            "{} is too permissive ({:o}); secret files must be 0600 (§4.9 item 7)",
-            path.display(),
-            mode & 0o777
-        )));
-    }
-    Ok(())
-}
-
-fn random_key() -> AppResult<[u8; 32]> {
-    let mut key = [0u8; 32];
-    getrandom::fill(&mut key)
-        .map_err(|err| AppError::Config(format!("cannot generate key: {err}")))?;
-    Ok(key)
-}
-
-/// Load `KEY=VALUE` lines from `path` into the process environment without
-/// overriding variables that are already set (systemd EnvironmentFile order).
-/// Minimal dotenv-style loader with systemd EnvironmentFile semantics:
-/// whole-line `#` comments only — inline trailing comments are NOT stripped
-/// and would become part of the value (deploy/env examples teach this).
-pub fn load_env_file(path: &Path) -> std::io::Result<usize> {
-    let raw = std::fs::read_to_string(path)?;
-    let mut loaded = 0usize;
-    for (lineno, line) in raw.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            tracing::warn!(file = %path.display(), line = lineno + 1, "env file line ignored (no '=')");
-            continue;
-        };
-        let key = key.trim();
-        let value = value.trim().trim_matches('"').trim_matches('\'');
-        if key.is_empty() || value.is_empty() {
-            continue;
-        }
-        if std::env::var_os(key).is_none() {
-            std::env::set_var(key, value);
-            loaded += 1;
-        }
-    }
-    tracing::info!(file = %path.display(), loaded, "env file loaded");
-    Ok(loaded)
-}
-
-#[cfg(test)]
-mod secret_permission_tests {
-    #![allow(clippy::unwrap_used)]
-
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    fn write_with_mode(path: &Path, mode: u32) {
-        std::fs::write(path, "x".repeat(64)).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    #[test]
-    fn operator_managed_secret_files_still_require_0600() {
-        let dir = std::env::temp_dir().join("autq-perm-test-operator");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("audit-hmac.key");
-        write_with_mode(&path, 0o640);
-        let err = check_secret_permissions_in(&path, None)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("too permissive"), "got: {err}");
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn systemd_credentials_are_exempt_from_the_0600_rule() {
-        let dir = std::env::temp_dir().join("autq-perm-test-credentials");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("audit-hmac-key");
-        write_with_mode(&path, 0o440);
-        check_secret_permissions_in(&path, Some(&dir)).unwrap();
-        std::fs::remove_file(&path).unwrap();
     }
 }

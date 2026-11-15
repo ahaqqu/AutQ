@@ -418,3 +418,44 @@ async fn open_redirect_via_continue_is_contained() {
 
     mock.shutdown().await;
 }
+
+/// Authentication is the `(USER_ID, CREATED_AT)` pair (audit 2026-11-15 L6):
+/// a session that authenticates but lacks the creation marker can never pass
+/// the absolute cap while the layer keeps sliding its inactivity window, so
+/// `current_user_id` destroys it instead of honoring it.
+#[tokio::test]
+async fn session_without_creation_marker_is_destroyed_fail_closed() {
+    support::tracing_init();
+    let state = test_state_with_google(String::new()).await;
+    let store = std::sync::Arc::new(tower_sessions::MemoryStore::default());
+
+    // Authenticated shape minus the marker: destroyed, not honored.
+    let session = tower_sessions::Session::new(None, store.clone(), None);
+    session
+        .insert(autq::session_keys::USER_ID, 42_i64)
+        .await
+        .unwrap();
+    assert_eq!(
+        autq::routes::home::current_user_id(&session, &state).await,
+        None,
+        "missing marker fails closed"
+    );
+
+    // The full pair authenticates (and slides last_seen).
+    let session = tower_sessions::Session::new(None, store.clone(), None);
+    session
+        .insert(autq::session_keys::USER_ID, 42_i64)
+        .await
+        .unwrap();
+    session
+        .insert(
+            autq::session_keys::CREATED_AT,
+            autq::util::time::now_ms() as i64,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        autq::routes::home::current_user_id(&session, &state).await,
+        Some(42)
+    );
+}

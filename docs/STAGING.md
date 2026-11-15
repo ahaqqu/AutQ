@@ -1,7 +1,7 @@
 # Staging instance + promotion gate (A8, §7.1 A8 / §8)
 
 Staging is a **second systemd instance** on the same box (`autq-staging`,
-A7) with its own D1→SQLite database, its own signing keys, its own admin
+A7) with its own SQLite database, its own signing keys, its own admin
 token, and its **own Google OAuth client** — the D8 separation: staging and
 production never share key material, the `oidc_keys` table, the database,
 the admin token, or the Google client. The staging Google client's redirect

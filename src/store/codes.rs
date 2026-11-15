@@ -83,12 +83,23 @@ pub async fn delete_expired(pool: &SqlitePool) -> AppResult<u64> {
 
 /// Consume-and-issue discipline (§4.9 item 13): flip `consumed` inside the
 /// caller's transaction; the affected row count is the single-use verdict.
-pub async fn consume_in_tx(tx: &mut sqlx::SqliteConnection, code_hash: &str) -> AppResult<bool> {
-    let result =
-        sqlx::query("UPDATE auth_codes SET consumed = 1 WHERE code_hash = ? AND consumed = 0")
-            .bind(code_hash)
-            .execute(tx)
-            .await?;
+/// Expiry rides in the same predicate, so the verdict is atomic on both
+/// state bits — the pre-transaction check in the route is a fast path, not
+/// the gate: a code whose TTL lapses between the read and this UPDATE
+/// cannot be consumed (audit 2026-11-15 L1).
+pub async fn consume_in_tx(
+    tx: &mut sqlx::SqliteConnection,
+    code_hash: &str,
+    now_unix: i64,
+) -> AppResult<bool> {
+    let result = sqlx::query(
+        "UPDATE auth_codes SET consumed = 1 \
+         WHERE code_hash = ? AND consumed = 0 AND expires_at >= ?",
+    )
+    .bind(code_hash)
+    .bind(now_unix)
+    .execute(tx)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 

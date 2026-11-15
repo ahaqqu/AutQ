@@ -91,9 +91,9 @@ and migrated automatically on first boot.
 | `GET /authorize` | Authorization code; PKCE S256 **required** (`plain` rejected), `nonce` + `state` required, exact redirect match |
 | `POST /token` | `authorization_code` grant; transactional single-use codes; **ID token only** (5 min TTL, `nonce` echo) — no access token for interactive clients (D5) |
 
-Client registration (first-party RPs + service clients) arrives with A4's
-sealed admin path; until then the `clients` table is populated by operators
-directly.
+Client registration (first-party RPs + service clients) goes through A4's
+sealed admin path: `POST /internal/admin/clients` on the loopback interface
+with the `AUTQ_ADMIN_TOKEN_FILE` bearer.
 
 ## Layout
 

@@ -22,9 +22,11 @@ Appendix B); each implementation PR closes the T-ticket it supersedes.
 2. **Secrets never enter the repo or the process environment.** Values come
    from `AUTQ_*_FILE` files (0600, `LoadCredential=` on the VPS). Tests use
    synthetic fixtures only (§4.9 items 7, 16).
-3. **Structured JSON logging through `tracing` only.** No `println!`,
-   no ad-hoc stdout. `subject_tag` (truncated HMAC) in the audit log, never
-   a raw `sub` (§4.9 item 5).
+3. **Structured JSON logging through `tracing` only.** No `println!` in
+   lib/route code, no ad-hoc stdout (pre-subscriber CLI output — `autq
+   keygen`, `autq-smoke` — is exempt; main.rs documents the boundary).
+   `subject_tag` (truncated HMAC) in the audit log, never a raw `sub`
+   (§4.9 item 5).
 4. **Append-only audit.** `audit_log` rows are inserted, never updated or
    deleted (§4.8).
 5. **Protocol-state invariants** (§4.9 items 10–14): PKCE S256 required
@@ -33,15 +35,19 @@ Appendix B); each implementation PR closes the T-ticket it supersedes.
    codes consumed transactionally (affected-row-count check, no
    read-then-write), session identifier rotated at login, sliding refresh
    bounded by an absolute cap.
-6. **Validation at every external boundary** (`garde`-shaped validation;
-   `Valibot` intent re-expressed in Rust).
-7. **Files stay small and auditable** — target ≤ 300 lines per file; the
-   whole protocol core should fit in a reviewable diff.
+6. **Validation at every external boundary** — first-party validators in
+   `routes/admin_validate.rs` (the `garde`/`Valibot` intent, no validator
+   crate).
+7. **Files stay small and auditable** — target ≤ 300 lines per file in
+   `src/` (integration tests and CLI bins are exempt); the whole protocol
+   core should fit in a reviewable diff.
 8. **Dependencies stay lean.** Direct deps grouped: web (axum/tower*),
    db (sqlx), crypto/JWT (jsonwebtoken, sha2, hmac, rsa), OIDC client
    (openidconnect), sessions (tower-sessions*), observability (tracing*),
-   rate limiting (governor), config (clap/serde). Adding a new direct dep
-   needs a sentence of justification in the PR.
+   rate limiting (governor), config (clap/serde), encoding (base64,
+   getrandom/`sysrng`), http client (reqwest), errors (thiserror),
+   time (`time`, `serde_json`). Adding a new direct dep needs a sentence of
+   justification in the PR.
 
 ## Test seam (§3)
 

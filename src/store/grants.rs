@@ -8,7 +8,12 @@ use time::OffsetDateTime;
 
 use crate::error::AppResult;
 
-/// `Ok(true)` = allowed (no row or status=allow); `Ok(false)` = kill switch.
+/// `Ok(true)` = allowed (no row, or status='allow'); any other stored value —
+/// including an unknown status string — denies. The kill switch must fail
+/// closed (§4.9 item 1): `!= "denied"` would authorize corrupted or future
+/// values. The CHECK constraint added in migration 0011 makes foreign
+/// statuses unrepresentable at rest; this strict comparison is the belt to
+/// that braces (audit 2026-11-15 L5).
 pub async fn authorize_allowed(
     pool: &SqlitePool,
     subject: &str,
@@ -20,7 +25,7 @@ pub async fn authorize_allowed(
             .bind(client_id)
             .fetch_optional(pool)
             .await?;
-    Ok(status.map(|(s,)| s != "denied").unwrap_or(true))
+    Ok(status.map(|(s,)| s == "allow").unwrap_or(true))
 }
 
 pub async fn set(pool: &SqlitePool, subject: &str, client_id: &str, status: &str) -> AppResult<()> {

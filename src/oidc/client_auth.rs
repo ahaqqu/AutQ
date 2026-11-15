@@ -143,8 +143,9 @@ struct AssertionClaims {
     #[allow(dead_code)]
     aud: serde_json::Value,
     exp: u64,
-    #[serde(default)]
-    iat: Option<u64>,
+    /// Required (validated in `required_spec_claims` below): without it the
+    /// lifetime guard would silently pass assertions that omit it (L4).
+    iat: u64,
 }
 
 /// Verify a `private_key_jwt` client assertion (RFC 7523): signature against
@@ -182,7 +183,9 @@ fn verify_private_key_jwt(
     validation.validate_aud = true;
     validation.set_audience(&[issuer, &format!("{issuer}/token")]);
     validation.set_issuer(&[&client.client_id]);
-    validation.required_spec_claims = ["exp", "iss", "sub", "aud"]
+    // `iat` is required: an assertion without it would otherwise bypass the
+    // ≤ 1 h lifetime window below, leaving `exp` as the only bound (L4).
+    validation.required_spec_claims = ["exp", "iss", "sub", "aud", "iat"]
         .into_iter()
         .map(String::from)
         .collect();
@@ -203,7 +206,11 @@ fn verify_private_key_jwt(
             return Err(AppError::Unauthorized);
         }
     }
-    if claims.exp.saturating_sub(claims.iat.unwrap_or(claims.exp)) > MAX_ASSERTION_LIFETIME_SECS {
+    // RFC 7523 §5.2 posture: lifetime ≤ 1 h, and `iat` must not outlive
+    // `exp` (a future `iat` would saturate the subtraction to zero).
+    if claims.iat > claims.exp
+        || claims.exp.saturating_sub(claims.iat) > MAX_ASSERTION_LIFETIME_SECS
+    {
         return Err(AppError::Unauthorized);
     }
     Ok(())
