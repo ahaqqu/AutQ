@@ -48,6 +48,21 @@ at `/srv/vps-incoming/<app>.tar.gz` as the `autq-deploy` /
 
 ## Deploy (§7.2)
 
+**Automated path (default)**: `.github/workflows/deploy-staging.yml` fires on
+every main push — builds in `rust:1-bookworm`, uploads via the
+`autq-staging-deploy` identity, runs the deploy contract, then Gate 2.
+Production promotion is `.github/workflows/promote-prod.yml`, run by hand
+(`gh workflow run promote-prod` or the Actions button): it re-runs the
+staging prober for the exact commit as its own precondition, deploys via the
+`autq-deploy` identity, then probes production. The deploy identities are
+GitHub Actions secrets (`AUTQ_DEPLOY_KEY`, `AUTQ_STAGING_DEPLOY_KEY`,
+`SSH_KNOWN_HOSTS`); the box-side contract still rejects any artifact
+uploaded by the wrong identity, and stale same-named artifacts are cleared
+before upload (rsync skips identical size/mtime files, which would
+otherwise leave the previous identity's file in place).
+
+Manual fallback (attended runbook — same contract, no secrets in CI):
+
 ```sh
 docker run --rm -v "$PWD":/src -w /src rust:1-bookworm cargo build --release
 tar -czf autq.tar.gz -C target/release autq

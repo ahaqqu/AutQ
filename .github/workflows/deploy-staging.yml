@@ -1,0 +1,96 @@
+# Staging deploy (A7/A8): build in rust:1-bookworm (Debian glibc match with
+# the box — never build on the box: no swap), upload via the deploy
+# identity, run the deploy contract, then Gate 2 (conformance prober).
+#
+# Credential-free: the prober needs no account, and the only secrets are
+# the box's deploy identities (already required for any deploy). The full
+# login flow (Gate 3, scripts/smoke) stays an attended runbook step —
+# automating it would put the staging Google account's password into CI
+# and type it from datacenter IPs into Google's bot detection.
+#
+# Production promotion is a separate manual workflow (promote-prod.yml),
+# which re-runs the staging prober as its own precondition.
+
+name: Deploy staging
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md", ".agents/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: staging-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: rust:1-bookworm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build release binaries
+        run: cargo build --release --bin autq --bin autq-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: autq-binaries
+          path: |
+            target/release/autq
+            target/release/autq-smoke
+          if-no-files-found: error
+
+  deploy-staging:
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: autq-binaries
+      - name: Set up the staging deploy identity
+        env:
+          SSH_KEY: ${{ secrets.AUTQ_STAGING_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf '%s\n' \
+            'Host autq-staging-deploy' \
+            '  HostName 62.83.35.220' \
+            '  User autq-staging-deploy' \
+            '  IdentityFile ~/.ssh/deploy_key' \
+            '  IdentitiesOnly yes' \
+            '  StrictHostKeyChecking yes' \
+            > ~/.ssh/config
+      - name: Upload the artifact under this identity
+        run: |
+          # The deploy contract rejects artifacts owned by another deploy
+          # identity; remove any stale file so rsync cannot skip the upload
+          # on identical size/mtime (hit in practice on 2026-11-15).
+          ssh autq-staging-deploy 'rm -f /srv/vps-incoming/autq.tar.gz'
+          tar -czf autq.tar.gz -C . autq
+          rsync -a autq.tar.gz autq-staging-deploy:/srv/vps-incoming/
+      - name: Deploy (deploy contract swaps the tree and health-checks)
+        run: ssh autq-staging-deploy 'sudo -n /usr/local/sbin/vps-deploy autq-staging'
+
+  gate-2-prober:
+    runs-on: ubuntu-latest
+    needs: deploy-staging
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: autq-binaries
+      - name: Gate 2 — conformance prober against staging (A8)
+        run: |
+          chmod +x autq-smoke
+          ./autq-smoke \
+            --base-url https://autq-staging.ahaqqu.com \
+            --client-id smoke-probe \
+            --redirect-uri http://127.0.0.1:0/callback
