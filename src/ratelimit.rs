@@ -125,7 +125,27 @@ impl Limiters {
             inner: Arc::new(inner),
         }
     }
+
+    /// Housekeeping for governor's keyed stores. Nothing prunes them
+    /// automatically — one permanent entry per key ever seen (audit
+    /// 2026-11-15 #4: unbounded in-process growth on source-diverse
+    /// traffic, restart was the only recovery) — so drop keys whose state
+    /// is indistinguishable from fresh and shrink capacity. Invoked hourly
+    /// from the sweeper loop, and immediately from the middleware whenever
+    /// a limiter exceeds [`LIMITER_MAX_KEYS`].
+    pub fn prune_all(&self) {
+        for limiter in self.inner.values() {
+            limiter.retain_recent();
+            limiter.shrink_to_fit();
+        }
+    }
 }
+
+/// Hard cap on keyed-state cardinality per limiter (mirrors the
+/// `AUDIT_GATE_MAX_KEYS` discipline): fresh keys always pass their fresh
+/// quota, so a distinct-key flood is never throttled by the limiter itself —
+/// growth must be bounded here instead of waiting for the hourly sweep.
+const LIMITER_MAX_KEYS: usize = 4096;
 
 /// The client IP for bucket keying: the socket peer itself, except that a
 /// **loopback** peer's `X-Forwarded-For` is trusted one hop (the nginx proxy
@@ -197,6 +217,12 @@ pub async fn rate_limit(State(state): State<Arc<AppState>>, req: Request, next: 
 
     let limiter = state.limiters.inner.get(&scope).expect("scope limiter");
 
+    // Cardinality cap (audit 2026-11-15 #4): prune regardless of schedule
+    // once a limiter's key count exceeds LIMITER_MAX_KEYS.
+    if limiter.len() > LIMITER_MAX_KEYS {
+        state.limiters.prune_all();
+    }
+
     if limiter.check_key(&key).is_ok() {
         return next.run(req).await;
     }
@@ -236,47 +262,4 @@ pub async fn rate_limit(State(state): State<Arc<AppState>>, req: Request, next: 
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-    use std::net::IpAddr;
-
-    fn addr(ip: &str) -> Option<SocketAddr> {
-        Some(SocketAddr::new(ip.parse::<IpAddr>().unwrap(), 44444))
-    }
-
-    #[test]
-    fn loopback_peer_trusts_xff_one_hop() {
-        // The deployed topology: nginx on loopback, real client in XFF.
-        assert_eq!(
-            bucket_ip(addr("127.0.0.1"), Some("203.0.113.7")),
-            "203.0.113.7"
-        );
-        assert_eq!(
-            bucket_ip(addr("::1"), Some("203.0.113.7, 10.0.0.1")),
-            "203.0.113.7"
-        );
-    }
-
-    #[test]
-    fn garbage_or_missing_xff_falls_back_to_peer() {
-        assert_eq!(bucket_ip(addr("127.0.0.1"), None), "127.0.0.1");
-        assert_eq!(bucket_ip(addr("127.0.0.1"), Some("not-an-ip")), "127.0.0.1");
-        assert_eq!(bucket_ip(addr("127.0.0.1"), Some("")), "127.0.0.1");
-    }
-
-    #[test]
-    fn non_loopback_peer_keys_on_itself_even_with_xff() {
-        // A direct attacker cannot widen their limit by sending XFF.
-        assert_eq!(
-            bucket_ip(addr("203.0.113.9"), Some("1.2.3.4")),
-            "203.0.113.9"
-        );
-    }
-
-    #[test]
-    fn no_peer_uses_the_shared_bucket() {
-        assert_eq!(bucket_ip(None, Some("1.2.3.4")), "shared");
-        assert_eq!(bucket_ip(None, None), "shared");
-    }
-}
+mod tests;

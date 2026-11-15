@@ -93,23 +93,28 @@ pub fn spawn_session_expiry_task(store: SqliteStore) {
     });
 }
 
-/// Run the hourly DB-hygiene sweeper: expired authorization codes are dead
+/// Run the hourly hygiene sweeper: expired authorization codes are dead
 /// weight (T1: 60-second TTL) and must not accumulate (§4.8); expired
-/// tombstones are dropped once their retention window elapses (§9.11, A10).
-pub fn spawn_db_sweeper(pool: sqlx::SqlitePool) {
+/// tombstones are dropped once their retention window elapses (§9.11, A10);
+/// and the rate limiters' keyed state is pruned — governor keeps one
+/// permanent entry per key ever seen, so housekeeping is manual
+/// (audit 2026-11-15 #4).
+pub fn spawn_db_sweeper(state: Arc<AppState>) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(3600));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            match crate::store::codes::delete_expired(&pool).await {
+            match crate::store::codes::delete_expired(&state.pool).await {
                 Ok(deleted) => tracing::info!(deleted, "expired auth_code sweep complete"),
                 Err(err) => tracing::error!(error = %err, "expired auth_code sweep failed"),
             }
-            match crate::store::deletions::sweep_expired_tombstones(&pool).await {
+            match crate::store::deletions::sweep_expired_tombstones(&state.pool).await {
                 Ok(deleted) => tracing::info!(deleted, "tombstone retention sweep complete"),
                 Err(err) => tracing::error!(error = %err, "tombstone retention sweep failed"),
             }
+            state.limiters.prune_all();
+            tracing::debug!("rate limiter keyed-state prune complete");
         }
     });
 }
