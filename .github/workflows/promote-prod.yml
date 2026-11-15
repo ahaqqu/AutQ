@@ -99,6 +99,11 @@ jobs:
         run: |
           # Same cross-identity rsync footgun as staging: clear before upload.
           ssh autq-deploy 'rm -f /srv/vps-incoming/autq.tar.gz'
+          # download-artifact does not preserve the exec bit (the same
+          # reason the gate jobs chmod autq-smoke): pack the service
+          # binary executable or the unit crash-loops with 203/EXEC and
+          # the contract rolls the deploy back.
+          chmod +x autq
           tar -czf autq.tar.gz -C . autq
           rsync -a autq.tar.gz autq-deploy:/srv/vps-incoming/
       - name: Deploy to production
