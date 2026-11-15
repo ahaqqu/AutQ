@@ -1,0 +1,60 @@
+{
+  "run_id": "AutQ-run-1",
+  "repo": "AutQ",
+  "target": "/home/ahaqqu/Projects/AutQ",
+  "source_ref": "b4b03a2beee5071b1c9539b9c527aedf029920d2 (main HEAD after `git pull --ff-only`; worktree dirty only with untracked .zcode/ and target-docker/, excluded from review scope)",
+  "profile": "standard",
+  "scope_paths": ["whole repository at the source ref (tracked files)"],
+  "budget": null,
+  "execution_policy": "sandboxed-source-and-local-only",
+  "selected_companion_files": [
+    "WEB-PROTOCOL-AND-AUTH.md",
+    "DATA-ISOLATION-AND-LIFECYCLE.md",
+    "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md",
+    "SUPPLY-CHAIN-AND-RELEASE.md",
+    "CLOUD-AND-DEPLOYMENT.md"
+  ],
+  "excluded_companion_files": {
+    "MEMORY-SAFETY-AND-BINARY.md": "unsafe_code=\"forbid\" (Cargo.toml:53-54), pure safe Rust",
+    "CLIENT-SIDE.md": "no SPA/extension/webview/JS in the target",
+    "AI-AND-LLM.md": "no AI/LLM features",
+    "PROTOCOLS-RPC-AND-MESSAGING.md": "no brokers/queues/webhooks/custom binary protocols; JSON admin API covered by WEB",
+    "DESKTOP-MOBILE-AND-LOCAL-IPC.md": "no IPC surfaces; loopback HTTP is a web surface"
+  },
+  "prior_run_paths": [],
+  "prior_ledgers_read": "none exist; first run",
+  "shared_file_owners": {
+    "run-metadata.json": "parent",
+    "architecture.md": "parent",
+    "coverage-ledger.json": "parent",
+    "findings.json": "parent",
+    "REPORT.md": "parent",
+    "FINDINGS-DETAIL.md": "parent",
+    "NEEDS-VALIDATION.md": "parent"
+  },
+  "sandbox": {
+    "template": "rsync source to per-agent scratch + env -i allowlist + unshare -rn (loopback-only netns) + prlimit caps + timeout; warm cargo artifacts via parent-built probe-offline copy",
+    "verified": "full cargo test --all-targets suite ran green offline in-sandbox against HEAD b4b03a2",
+    "promotion": "parent-side tools/promote.mjs; documented residual: Node stdlib lacks openat2, promotion uses lstat component walk + O_NOFOLLOW + O_EXCL with all scratch processes terminated before promotion"
+  },
+  "deployment_evidence": "ahaqqu/vps repo checkout at /home/ahaqqu/Projects/vps (953a4b5, tracked-clean; provisioning commit 8592a95/PR#41 matches docs/DEPLOY.md:29) used read-only in Phase 3 as owner-observable installed truth; converted 4 deployment-blocked candidates (1 confirmed, 3 rejected) and refined 2 records",
+  "agent_spend": {
+    "reconnaissance": 4,
+    "hunters": 12,
+    "coverage_critics": 3,
+    "phase3_verifiers": 16,
+    "phase5_verifiers": 11,
+    "total": 46
+  },
+  "phase5_corrections_applied": [
+    "ratelimit.rs:Scope:classify:callback-route-unclassified — description calibration corrected (other audit-writing routes outside scopes are auth-gated; callback is the only unauthenticated one); same verdict",
+    "src/config.rs:dev-posture-default-and-cookie-secure-parse — blockers narrowed with installed-truth facts (nginx sets HSTS always; port 80 301/ACME-only; decisive fact is operator-owned env bytes); same verdict"
+  ],
+  "outcome": {
+    "findings": { "confirmed": 7, "needs_validation": 4, "rejected": 4 },
+    "ledger": { "units": 22, "covered": 14, "candidate": 7, "out_of_scope": 1 },
+    "coverage_certification": "final-clean critic returned stop=true with no accepted work",
+    "validators": "validate-findings.cjs PASS; validate-coverage-ledger.cjs PASS"
+  },
+  "run_status": "complete"
+}
