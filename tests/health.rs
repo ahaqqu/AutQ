@@ -29,6 +29,10 @@ async fn healthz_reports_ok_when_database_responds() {
     let json: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(json["status"], "ok");
     assert_eq!(json["db"], true);
+    // Build identity surface (audit 2026-11-15 #6): the promotion gate's
+    // prober compares this against the promoted artifact. Test builds are
+    // never stamped, so the fail-closed default must be served.
+    assert_eq!(json["build"], "unknown");
 }
 
 #[tokio::test]

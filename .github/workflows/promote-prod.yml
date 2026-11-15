@@ -33,7 +33,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build release binaries
-        run: cargo build --release --bin autq --bin autq-smoke
+        # Stamp the build identity (§8 gate binding, audit 2026-11-15 #6):
+        # both gates below pass --expected-build "$GITHUB_SHA", so a green
+        # gate certifies THIS artifact (staging must run exactly this build
+        # before promotion; production must run it after).
+        run: |
+          export AUTQ_BUILD_COMMIT=$(git rev-parse HEAD)
+          cargo build --release --bin autq --bin autq-smoke
       - uses: actions/upload-artifact@v4
         with:
           name: autq-binaries
@@ -44,7 +50,10 @@ jobs:
 
   gate-2-precondition:
     # §8: no promotion unless staging is green — checked HERE, on the exact
-    # tree being promoted, not assumed from a previous run.
+    # tree being promoted, not assumed from a previous run. The build check
+    # makes the precondition binding: staging must serve the promoted
+    # artifact's own build identity (audit 2026-11-15 #6), so a ref that
+    # never reached staging cannot promote.
     runs-on: ubuntu-latest
     needs: build
     timeout-minutes: 5
@@ -58,7 +67,8 @@ jobs:
           ./autq-smoke \
             --base-url https://autq-staging.ahaqqu.com \
             --client-id smoke-probe \
-            --redirect-uri http://127.0.0.1:0/callback
+            --redirect-uri http://127.0.0.1:0/callback \
+            --expected-build "$GITHUB_SHA"
 
   deploy-prod:
     runs-on: ubuntu-latest
@@ -103,9 +113,12 @@ jobs:
         with:
           name: autq-binaries
       - name: Post-deploy prober against production
+        # Confirms the promoted build actually went live (audit 2026-11-15
+        # #6): a conformant server that is not this build fails the gate.
         run: |
           chmod +x autq-smoke
           ./autq-smoke \
             --base-url https://autq.ahaqqu.com \
             --client-id smoke-probe \
-            --redirect-uri https://probe.invalid/cb
+            --redirect-uri https://probe.invalid/cb \
+            --expected-build "$GITHUB_SHA"
