@@ -138,7 +138,7 @@ async fn serve(cfg: config::Config) -> Result<(), AppError> {
     let app_state = state::AppState::new(pool.clone(), cfg.clone());
     let router = routes::build_router(app_state.clone());
     routes::spawn_session_expiry_task(session_store);
-    routes::spawn_db_sweeper(pool);
+    routes::spawn_db_sweeper(app_state.clone());
 
     for event in events {
         let (action, kid) = match event.kind {
