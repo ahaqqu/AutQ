@@ -4,10 +4,16 @@
 //! Run against a LIVE deployment (staging before any production promotion):
 //!
 //! ```sh
-//! autq-smoke --base-url https://autq-staging.ahaqqu.com
+//! autq-smoke --base-url https://autq-staging.ahaqqu.com \
+//!     --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback \
+//!     --expected-build <commit>
 //! ```
 //!
 //! Checks, all unauthenticated (no identity is created or touched):
+//! 0. build identity: `/healthz` must serve the exact commit of the
+//!    artifact under test (`--expected-build`; audit 2026-11-15 #6 — the
+//!    gate's verdict must be bound to the promoted binary, not to any
+//!    conformant server that happens to answer)
 //! 1. discovery: issuer/endpoints/algorithms/S256/iss-parameter flag
 //! 2. JWKS: served with kid, ETag + Cache-Control, If-None-Match → 304
 //! 3. /authorize: unauthenticated bounce to /login carrying the raw query;
@@ -17,9 +23,12 @@
 //!    client (`--client-id`/`--redirect-uri`; register once via the sealed
 //!    admin path per docs/STAGING.md)
 //!
-//! Exit code 0 = all green (the promotion gate). The interactive
-//! Google-leg full flow lives in `scripts/smoke/smoke.mjs` (Playwright);
-//! both must be green per docs/DEPLOY.md hard gates.
+//! Fail-closed contract (audit 2026-11-15 #7): every scheduled probe
+//! records a Check on BOTH outcomes — a transport error is a failed Check,
+//! never a skipped one — and `finish` exits nonzero whenever fewer checks
+//! ran than were scheduled. Exit code 0 = all green (the promotion gate).
+//! The interactive Google-leg full flow lives in `scripts/smoke/smoke.mjs`
+//! (Playwright); both must be green per docs/DEPLOY.md hard gates.
 
 // Ops tool: construction failures (runtime, HTTP client) are fatal by
 // design — there is no meaningful degraded mode for a prober.
@@ -42,12 +51,56 @@ struct Args {
     /// Registered probe redirect URI (exact match target).
     #[arg(long)]
     redirect_uri: Option<String>,
+    /// Expected build identity (§8 gate binding): the commit the promoted
+    /// artifact was built from. When set, `/healthz` must serve exactly
+    /// this value — mismatch, `unknown`, or absence fails the gate.
+    #[arg(long)]
+    expected_build: Option<String>,
 }
 
+/// What the prober is scheduled to check (drives the deterministic tally).
+struct ProbeTarget {
+    client_id: Option<String>,
+    redirect_uri: Option<String>,
+    expected_build: Option<String>,
+}
+
+/// The deterministic check schedule. A conformant deployment yields exactly
+/// this many Checks; fewer means a probe was skipped, and a partially-run
+/// gate can never exit 0 (audit 2026-11-15 #7).
+fn scheduled_total(target: &ProbeTarget) -> usize {
+    // 5 discovery + 3 jwks (kid, cache headers, etag 304) + 1 bounce
+    // + 1 unknown-client = 10.
+    let mut total = 10;
+    if target.client_id.is_some() && target.redirect_uri.is_some() {
+        total += 4; // exact_redirect_match, pkce_plain, nonce, state
+    }
+    if target.expected_build.is_some() {
+        total += 1;
+    }
+    total
+}
+
+#[derive(Debug)]
 struct Check {
     name: &'static str,
     ok: bool,
     detail: String,
+}
+
+/// The `/healthz` build-identity verdict: the gate binds its result to the
+/// promoted artifact, so `unknown` (unstamped binary), a missing field, or
+/// a mismatch are all failures (audit 2026-11-15 #6).
+fn evaluate_build(body: &Value, expected: &str) -> (bool, String) {
+    match body["build"].as_str() {
+        None => (false, "healthz carries no \"build\" field".to_owned()),
+        Some("unknown") => (
+            false,
+            "healthz build=unknown (binary built without AUTQ_BUILD_COMMIT)".to_owned(),
+        ),
+        Some(served) if served == expected => (true, format!("build={served}")),
+        Some(served) => (false, format!("build={served} expected={expected}")),
+    }
 }
 
 fn main() {
@@ -61,13 +114,43 @@ fn main() {
 
 async fn run(args: Args) {
     let base = args.base_url.trim_end_matches('/').to_owned();
+    let target = ProbeTarget {
+        client_id: args.client_id,
+        redirect_uri: args.redirect_uri,
+        expected_build: args.expected_build,
+    };
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .expect("http client");
 
+    let checks = run_checks(&client, &base, &target).await;
+    finish(&checks, scheduled_total(&target));
+}
+
+/// The full probe sequence. Early-returning with a partial vector is
+/// itself fail-closed: `finish` counts the tally and exits nonzero when
+/// fewer checks ran than were scheduled.
+async fn run_checks(client: &reqwest::Client, base: &str, target: &ProbeTarget) -> Vec<Check> {
     let mut checks: Vec<Check> = Vec::new();
+
+    // --- build identity (§8 gate binding, audit 2026-11-15 #6) -------------
+    if let Some(expected) = &target.expected_build {
+        let (ok, detail) = match client.get(format!("{base}/healthz")).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let body = resp.json::<Value>().await.unwrap_or_default();
+                evaluate_build(&body, expected)
+            }
+            Ok(resp) => (false, format!("healthz HTTP {}", resp.status())),
+            Err(err) => (false, err.to_string()),
+        };
+        checks.push(Check {
+            name: "build.matches_promoted_artifact",
+            ok,
+            detail,
+        });
+    }
 
     // --- discovery ---------------------------------------------------------
     let discovery: Value = match client
@@ -83,7 +166,7 @@ async fn run(args: Args) {
                     ok: false,
                     detail: err.to_string(),
                 });
-                finish(&checks);
+                return checks;
             }
         },
         Ok(resp) => {
@@ -92,7 +175,7 @@ async fn run(args: Args) {
                 ok: false,
                 detail: format!("HTTP {}", resp.status()),
             });
-            finish(&checks);
+            return checks;
         }
         Err(err) => {
             checks.push(Check {
@@ -100,7 +183,7 @@ async fn run(args: Args) {
                 ok: false,
                 detail: err.to_string(),
             });
-            finish(&checks);
+            return checks;
         }
     };
 
@@ -178,21 +261,27 @@ async fn run(args: Args) {
                         .unwrap_or(false),
                 detail: format!("etag={etag:?} cache={cache:?}"),
             });
-            if let Some(etag) = etag {
-                let revalidated = client
+            // Both outcomes recorded (audit 2026-11-15 #7): a JWKS without
+            // an ETag fails this check instead of skipping it.
+            let revalidated = match &etag {
+                Some(etag) => client
                     .get(format!("{base}/.well-known/jwks.json"))
                     .header(reqwest::header::IF_NONE_MATCH, etag)
                     .send()
                     .await
-                    .map(|r| r.status());
-                checks.push(Check {
-                    name: "jwks.etag_304",
-                    ok: revalidated
-                        .map(|s| s == reqwest::StatusCode::NOT_MODIFIED)
-                        .unwrap_or(false),
-                    detail: String::new(),
-                });
-            }
+                    .map(|r| r.status())
+                    .unwrap_or(reqwest::StatusCode::SERVICE_UNAVAILABLE),
+                None => reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            };
+            checks.push(Check {
+                name: "jwks.etag_304",
+                ok: revalidated == reqwest::StatusCode::NOT_MODIFIED,
+                detail: if etag.is_some() {
+                    format!("status={revalidated}")
+                } else {
+                    "no ETag served".to_owned()
+                },
+            });
         }
         Ok(resp) => checks.push(Check {
             name: "jwks.status",
@@ -215,11 +304,11 @@ async fn run(args: Args) {
     // 400 before the login bounce is ever reached. Prefer the --client-id /
     // --redirect-uri probe registration; the historical smoke-probe fixtures
     // only work when registered verbatim.
-    let bounce_client = args
+    let bounce_client = target
         .client_id
         .clone()
         .unwrap_or_else(|| "smoke-probe".to_owned());
-    let bounce_redirect = args
+    let bounce_redirect = target
         .redirect_uri
         .clone()
         .unwrap_or_else(|| "https://smoke.invalid/callback".to_owned());
@@ -263,6 +352,8 @@ async fn run(args: Args) {
     }
 
     // Unknown client → 400, NOT a redirect (no redirect to unvalidated URI).
+    // Both outcomes recorded (audit 2026-11-15 #7): a transport error is a
+    // failed Check, never a skipped one.
     let unknown = client
         .get(format!(
             "{base}/authorize?response_type=code&client_id=ghost&redirect_uri={}&scope=openid",
@@ -270,17 +361,23 @@ async fn run(args: Args) {
         ))
         .send()
         .await;
-    if let Ok(resp) = unknown {
-        checks.push(Check {
-            name: "authorize.unknown_client_400",
-            ok: resp.status().as_u16() == 400,
-            detail: format!("status={}", resp.status()),
-        });
-    }
+    let (ok, detail) = match &unknown {
+        Ok(resp) => (
+            resp.status().as_u16() == 400,
+            format!("status={}", resp.status()),
+        ),
+        Err(err) => (false, err.to_string()),
+    };
+    checks.push(Check {
+        name: "authorize.unknown_client_400",
+        ok,
+        detail,
+    });
 
     // --- probe-client checks (optional; needs a registered probe RP) -------
-    if let (Some(client_id), Some(redirect_uri)) = (&args.client_id, &args.redirect_uri) {
-        // Local helper: one authorize probe appended to `checks`.
+    if let (Some(client_id), Some(redirect_uri)) = (&target.client_id, &target.redirect_uri) {
+        // Local helper: one authorize probe appended to `checks`, with both
+        // outcomes recorded (audit 2026-11-15 #7).
         macro_rules! run {
             ($params:expr, $name:expr, $expect:expr) => {{
                 let resp = client
@@ -296,14 +393,18 @@ async fn run(args: Args) {
                             .map(str::to_owned);
                         (r.status(), loc)
                     });
-                if let Some((status, loc)) = resp {
-                    let hit = loc.as_deref().map(|l| l.contains($expect)).unwrap_or(false);
-                    checks.push(Check {
-                        name: $name,
-                        ok: hit,
-                        detail: format!("status={status} loc={loc:?}"),
-                    });
-                }
+                let (ok, detail) = match resp {
+                    Some((status, loc)) => {
+                        let hit = loc.as_deref().map(|l| l.contains($expect)).unwrap_or(false);
+                        (hit, format!("status={status} loc={loc:?}"))
+                    }
+                    None => (false, "request failed".to_owned()),
+                };
+                checks.push(Check {
+                    name: $name,
+                    ok,
+                    detail,
+                });
             }};
         }
         let p = |extra: &str| {
@@ -321,13 +422,18 @@ async fn run(args: Args) {
             autq::util::percent_encode_component(&format!("{redirect_uri}.evil"))
         );
         let resp = client.get(format!("{base}/authorize?{evil}")).send().await;
-        if let Ok(resp) = resp {
-            checks.push(Check {
-                name: "authorize.exact_redirect_match",
-                ok: resp.status().as_u16() == 400,
-                detail: format!("status={}", resp.status()),
-            });
-        }
+        let (ok, detail) = match &resp {
+            Ok(resp) => (
+                resp.status().as_u16() == 400,
+                format!("status={}", resp.status()),
+            ),
+            Err(err) => (false, err.to_string()),
+        };
+        checks.push(Check {
+            name: "authorize.exact_redirect_match",
+            ok,
+            detail,
+        });
         // PKCE plain rejected (T1).
         run!(
             p("&state=smoke-state-0000001&nonce=smoke-nonce-000001&code_challenge=plainchallenge00000000000000000000000&code_challenge_method=plain"),
@@ -352,10 +458,10 @@ async fn run(args: Args) {
         );
     }
 
-    finish(&checks);
+    checks
 }
 
-fn finish(checks: &[Check]) -> ! {
+fn finish(checks: &[Check], scheduled: usize) -> ! {
     let mut failed = 0;
     for check in checks {
         if !check.ok {
@@ -365,7 +471,13 @@ fn finish(checks: &[Check]) -> ! {
         println!("{marker}  {}  {}", check.name, check.detail);
     }
     println!("---");
-    println!("{} checks, {failed} failed", checks.len());
+    println!("{}/{scheduled} checks, {failed} failed", checks.len());
+    // Fail-closed tally (audit 2026-11-15 #7): fewer checks than scheduled
+    // means probes were skipped — a partially-run gate is never green.
+    if checks.len() < scheduled {
+        eprintln!("{scheduled} checks scheduled, only {} ran", checks.len());
+        std::process::exit(1);
+    }
     std::process::exit(if failed == 0 { 0 } else { 1 });
 }
 
@@ -377,4 +489,152 @@ fn sha256(data: &str) -> [u8; 32] {
     let mut hasher = <sha2::Sha256 as Digest>::new();
     hasher.update(data.as_bytes());
     hasher.finalize().into()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::expect_used)]
+    use super::*;
+
+    #[test]
+    fn scheduled_total_counts_every_probe() {
+        let bare = ProbeTarget {
+            client_id: None,
+            redirect_uri: None,
+            expected_build: None,
+        };
+        assert_eq!(scheduled_total(&bare), 10);
+        let probe_client = ProbeTarget {
+            client_id: Some("c".into()),
+            redirect_uri: Some("r".into()),
+            expected_build: None,
+        };
+        assert_eq!(scheduled_total(&probe_client), 14);
+        let with_build = ProbeTarget {
+            client_id: Some("c".into()),
+            redirect_uri: Some("r".into()),
+            expected_build: Some("abc".into()),
+        };
+        assert_eq!(scheduled_total(&with_build), 15);
+    }
+
+    #[test]
+    fn build_check_fails_closed_on_absent_unknown_or_mismatch() {
+        // Audit 2026-11-15 #6: the verdict binds to the artifact.
+        assert!(evaluate_build(&serde_json::json!({ "build": "abc123" }), "abc123").0);
+        assert!(
+            !evaluate_build(&serde_json::json!({}), "abc123").0,
+            "absent"
+        );
+        assert!(
+            !evaluate_build(&serde_json::json!({ "build": "unknown" }), "abc123").0,
+            "unstamped binary"
+        );
+        assert!(
+            !evaluate_build(&serde_json::json!({ "build": "different" }), "abc123").0,
+            "mismatch"
+        );
+        assert!(!evaluate_build(&serde_json::json!({ "build": null }), "abc123").0);
+    }
+
+    /// A raw-HTTP mock deployment that serves discovery/JWKS/the first
+    /// /authorize bounce, then closes every later /authorize connection
+    /// without a response — the audit's transport-fault scenario (agents/
+    /// v3-smoke-silent-skip). Before the fix the prober printed "9 checks,
+    /// 0 failed" and exited 0; now every dropped probe is a failed Check
+    /// and the tally still equals the schedule.
+    #[tokio::test]
+    async fn transport_errors_are_failed_checks_not_skips() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let base_for_server = base.clone();
+        let server = tokio::spawn(async move {
+            let authorize_bounces = std::sync::atomic::AtomicUsize::new(0);
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 8192];
+                use tokio::io::AsyncReadExt;
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let if_none_match = head.to_ascii_lowercase().contains("if-none-match");
+                let response = if path.starts_with("/.well-known/openid-configuration") {
+                    let doc = format!(
+                        r#"{{"issuer":"{base_for_server}","id_token_signing_alg_values_supported":["RS256"],"code_challenge_methods_supported":["S256"],"authorization_response_iss_parameter_supported":true}}"#
+                    );
+                    http_response("200 OK", &doc, &[])
+                } else if path.starts_with("/.well-known/jwks.json") {
+                    if if_none_match {
+                        http_response("304 Not Modified", "", &[("ETag", "\"mock-etag\"")])
+                    } else {
+                        http_response(
+                            "200 OK",
+                            r#"{"keys":[{"kid":"mock-kid","kty":"RSA"}]}"#,
+                            &[("ETag", "\"mock-etag\""), ("Cache-Control", "max-age=900")],
+                        )
+                    }
+                } else if path.starts_with("/authorize") {
+                    // Exactly one successful bounce, then close-without-
+                    // response on every later authorize probe.
+                    if authorize_bounces.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        http_response(
+                            "302 Found",
+                            "",
+                            &[("Location", "/login?continue=%2Fauthorize")],
+                        )
+                    } else {
+                        drop(sock); // transport fault: no response at all
+                        continue;
+                    }
+                } else {
+                    http_response("200 OK", "{}", &[])
+                };
+                use tokio::io::AsyncWriteExt;
+                let _ = sock.write_all(response.as_bytes()).await;
+                // `sock` drops at iteration end: every response closes the
+                // connection, so the prober opens a fresh one per probe.
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let target = ProbeTarget {
+            client_id: Some("smoke-probe".into()),
+            redirect_uri: Some("http://127.0.0.1:0/callback".into()),
+            expected_build: None,
+        };
+        let checks = run_checks(&client, &base, &target).await;
+
+        assert_eq!(
+            checks.len(),
+            scheduled_total(&target),
+            "tally always equals the schedule — nothing silently skipped: {checks:?}"
+        );
+        let failed: Vec<_> = checks.iter().filter(|c| !c.ok).collect();
+        assert_eq!(
+            failed.len(),
+            5,
+            "the five dropped authorize probes must be failed checks: {failed:?}"
+        );
+        assert!(
+            failed.iter().all(|c| c.name.starts_with("authorize.")),
+            "only the connection-dropped probes fail"
+        );
+        server.abort();
+    }
+
+    fn http_response(status: &str, body: &str, headers: &[(&str, &str)]) -> String {
+        let mut out = format!("HTTP/1.1 {status}\r\n");
+        for (name, value) in headers {
+            out.push_str(&format!("{name}: {value}\r\n"));
+        }
+        out.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+        out
+    }
 }

@@ -34,7 +34,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build release binaries
-        run: cargo build --release --bin autq --bin autq-smoke
+        # Stamp the build identity (§8 gate binding, audit 2026-11-15 #6):
+        # the prober's --expected-build compares /healthz against the exact
+        # artifact being gated.
+        run: |
+          export AUTQ_BUILD_COMMIT=$(git rev-parse HEAD)
+          cargo build --release --bin autq --bin autq-smoke
       - uses: actions/upload-artifact@v4
         with:
           name: autq-binaries
@@ -88,9 +93,13 @@ jobs:
         with:
           name: autq-binaries
       - name: Gate 2 — conformance prober against staging (A8)
+        # --expected-build binds the verdict to the artifact this run built
+        # and deployed (audit 2026-11-15 #6): a conformant server that is
+        # NOT this build fails the gate.
         run: |
           chmod +x autq-smoke
           ./autq-smoke \
             --base-url https://autq-staging.ahaqqu.com \
             --client-id smoke-probe \
-            --redirect-uri http://127.0.0.1:0/callback
+            --redirect-uri http://127.0.0.1:0/callback \
+            --expected-build "$GITHUB_SHA"
