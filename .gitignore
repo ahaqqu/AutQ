@@ -1,4 +1,6 @@
 /target
+/target-docker
+/.zcode
 *.db
 *.db-wal
 *.db-shm

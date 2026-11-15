@@ -32,7 +32,7 @@ jobs:
     container: rust:1-bookworm
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build release binaries
         # Stamp the build identity (§8 gate binding, audit 2026-11-15 #6):
         # the prober's --expected-build compares /healthz against the exact
@@ -44,7 +44,7 @@ jobs:
         env:
           AUTQ_BUILD_COMMIT: ${{ github.sha }}
         run: cargo build --release --bin autq --bin autq-smoke
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: autq-binaries
           path: |
@@ -57,7 +57,7 @@ jobs:
     needs: build
     timeout-minutes: 10
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: autq-binaries
       - name: Set up the staging deploy identity
@@ -103,7 +103,7 @@ jobs:
     needs: deploy-staging
     timeout-minutes: 5
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: autq-binaries
       - name: Gate 2 — conformance prober against staging (A8)
