@@ -28,13 +28,6 @@ pub struct IdTokenClaims {
     pub auth_time: u64,
 }
 
-pub fn now_unix() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 /// Everything an ID token carries, gathered at the call site.
 pub struct MintParams<'a> {
     pub issuer: &'a str,
@@ -77,7 +70,7 @@ pub fn mint_access_token(
     scope: &str,
     ttl_secs: u64,
 ) -> AppResult<(String, u64)> {
-    let iat = now_unix();
+    let iat = crate::util::time::now_unix();
     let ttl = ttl_secs.min(M2M_TOKEN_TTL_CAP_SECS);
     let exp = iat + ttl;
     let claims = AccessTokenClaims {
@@ -97,7 +90,7 @@ pub fn mint_access_token(
 /// Build claims and sign them with the current key. Returns the token and
 /// its TTL in seconds (the value served as `expires_in`).
 pub fn mint_id_token(key: &SigningKey, p: MintParams<'_>) -> AppResult<(String, u64)> {
-    let iat = now_unix();
+    let iat = crate::util::time::now_unix();
     let exp = iat + ID_TOKEN_TTL_SECS;
     let claims = IdTokenClaims {
         iss: p.issuer.to_owned(),

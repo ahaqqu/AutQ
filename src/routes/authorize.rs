@@ -169,7 +169,7 @@ pub async fn authorize(
 
     // Issue the authorization code.
     let (raw_code, code_hash) = store::codes::generate();
-    let now = crate::oidc::token::now_unix() as i64;
+    let now = crate::util::time::now_unix() as i64;
     // auth_time (OIDC Core §2): when the upstream authentication actually
     // happened — the SSO session's creation time, not the code-mint time.
     // Fall back to now when the session predates the marker.

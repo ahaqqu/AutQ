@@ -48,7 +48,8 @@ that the authorize response targets the exact registered URI.
 ```sh
 SMOKE_FIXED_PORT=8989 node smoke.mjs --base-url https://autq-staging.ahaqqu.com
 cargo run --bin autq-smoke -- --base-url https://autq-staging.ahaqqu.com \
-  --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback
+  --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback \
+  --expected-build "$(git rev-parse HEAD)"
 ```
 
 `SMOKE_GOOGLE_EMAIL` / `SMOKE_GOOGLE_PASSWORD` are **optional** (a dedicated

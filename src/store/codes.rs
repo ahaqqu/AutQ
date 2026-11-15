@@ -73,7 +73,7 @@ pub async fn find(pool: &SqlitePool, code_hash: &str) -> AppResult<Option<AuthCo
 /// Hourly sweeper support (§4.8): expired codes are dead weight (T1: the TTL
 /// is 60 seconds) — delete them so the table does not grow unbounded.
 pub async fn delete_expired(pool: &SqlitePool) -> AppResult<u64> {
-    let now = crate::oidc::token::now_unix() as i64;
+    let now = crate::util::time::now_unix() as i64;
     let result = sqlx::query("DELETE FROM auth_codes WHERE expires_at < ?")
         .bind(now)
         .execute(pool)

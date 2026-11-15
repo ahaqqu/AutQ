@@ -64,7 +64,7 @@ struct AssertionClaims<'a> {
 }
 
 fn mint_assertion(keys: &ClientKeys, client_id: &str, exp_offset: i64) -> String {
-    let now = autq::oidc::token::now_unix() as i64;
+    let now = autq::util::time::now_unix() as i64;
     let claims = AssertionClaims {
         iss: client_id,
         sub: client_id,
@@ -91,7 +91,7 @@ struct AssertionClaimsNoIat<'a> {
 }
 
 fn mint_assertion_without_iat(keys: &ClientKeys, client_id: &str, exp_offset: i64) -> String {
-    let now = autq::oidc::token::now_unix() as i64;
+    let now = autq::util::time::now_unix() as i64;
     let claims = AssertionClaimsNoIat {
         iss: client_id,
         sub: client_id,

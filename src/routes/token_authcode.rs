@@ -75,7 +75,7 @@ pub async fn grant(
     };
 
     // Every mismatch is the same opaque error (fail closed, no oracle).
-    let now = token::now_unix() as i64;
+    let now = crate::util::time::now_unix() as i64;
     if code.consumed != 0 {
         record_replay(&state, &client_id).await;
         return deny("invalid_grant", "code already used");
@@ -233,7 +233,7 @@ async fn consume_and_issue(
     let Some(key) = state.config.keyring.signing() else {
         return Ok(IssueOutcome::NoSigningKey);
     };
-    let now = token::now_unix() as i64;
+    let now = crate::util::time::now_unix() as i64;
     let won = {
         let mut tx = state.pool.begin().await?;
         let won = store::codes::consume_in_tx(&mut tx, code_hash, now).await?;

@@ -7,11 +7,12 @@
 
 [Unit]
 Description=AutQ identity provider (ahaqqu.com fleet)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
 
 [Service]
 Type=simple
+UMask=0077
 User=autq
 Group=autq
 ExecStart=/srv/autq/bin/autq serve --env-file /etc/autq/autq.env

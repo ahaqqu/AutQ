@@ -6,3 +6,5 @@
 /secrets
 .env
 node_modules/
+*.pem
+*.key

@@ -60,7 +60,7 @@ environment always wins):
 | `AUTQ_LISTEN` | Listen address (loopback behind nginx in production) | `127.0.0.1:8080` |
 | `AUTQ_PUBLIC_URL` | Public origin; becomes the OIDC `iss` | `http://127.0.0.1:8080` |
 | `AUTQ_DB_URL` | sqlx SQLite URL | `sqlite://data/autq.db?mode=rwc` |
-| `AUTQ_ENV` | `dev` \| `staging` \| `production` | `dev` |
+| `AUTQ_ENV` | `dev` \| `staging` \| `production` — **required**; boot aborts when unset (no silent dev posture) | unset (boot fails) |
 | `AUTQ_AUDIT_HMAC_KEY_FILE` | 0600 key file for audit subject tags (32 raw/hex bytes); required in staging/production | unset (ephemeral in dev) |
 | `AUTQ_GOOGLE_CLIENT_ID` | Google OAuth client ID (one client for the fleet, §9.9) | unset (sign-in shows "not configured") |
 | `AUTQ_GOOGLE_CLIENT_SECRET_FILE` | 0600 file with the Google client secret | unset |
@@ -69,11 +69,14 @@ environment always wins):
 | `AUTQ_KEYS_DIR` | Directory of 0600 `*.pem` signing keys — rotation with overlap (§4.4/A5); newest file signs, all served from JWKS; required (one of the two) in staging/production | unset (OIDC endpoints fail closed in dev) |
 | `AUTQ_ADMIN_TOKEN_FILE` | 0600 file with the `/internal/admin` bearer token (A4); unset = admin surface shut | unset |
 | `AUTQ_SESSION_COOKIE` | Session cookie name | `__Host-autq_session` (prod/staging), `autq_session` (dev) |
+| `AUTQ_SESSION_COOKIE_SECURE` | `Secure` attribute override; accepted values are exactly `true` or `false`, anything else aborts boot | environment default (`true` in prod/staging, `false` in dev) |
+| `AUTQ_ALLOW_INSECURE_SESSION_COOKIE` | Explicit escape: `false` cookie `Secure` in staging/production boot-fails without this set to exactly `true` (acknowledged plain-HTTP deployment) | unset |
 | `AUTQ_SESSION_TTL_SLIDING_SECS` | Sliding session refresh window | `604800` (7 days) |
 | `AUTQ_SESSION_TTL_ABSOLUTE_SECS` | Absolute session lifetime cap (§4.5) | `2592000` (30 days) |
 | `AUTQ_RATE_LIMIT_AUTHORIZE_PER_SEC` | Per-IP `/authorize` limit (§4.9 item 3) | `20` |
 | `AUTQ_RATE_LIMIT_TOKEN_PER_SEC` | Per-IP `/token` limit | `20` |
 | `AUTQ_RATE_LIMIT_LOGIN_PER_SEC` | Per-IP Google-login limit | `5` |
+| `AUTQ_RATE_LIMIT_CALLBACK_PER_SEC` | Per-IP Google-callback limit (audit 2026-11-15 #2) | `10` |
 | `AUTQ_RATE_LIMIT_JWKS_PER_SEC` | Per-IP JWKS limit (§4.9 item 11) | `50` |
 
 Secrets never live in the environment or the repo (§4.9 item 16): every
