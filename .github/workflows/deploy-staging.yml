@@ -78,9 +78,14 @@ jobs:
           # The deploy contract rejects artifacts owned by another deploy
           # identity; remove any stale file so rsync cannot skip the upload
           # on identical size/mtime (hit in practice on 2026-11-15).
-          ssh autq-staging-deploy 'rm -f /srv/vps-incoming/autq.tar.gz'
-          tar -czf autq.tar.gz -C . autq
-          rsync -a autq.tar.gz autq-staging-deploy:/srv/vps-incoming/
+          ssh autq-staging-deploy 'rm -f /srv/vps-incoming/autq-staging.tar.gz'
+          # The staging contract consumes autq-staging.tar.gz
+          # (vps repo: autq-staging/deploy.conf artifact=...) — NOT
+          # autq.tar.gz. The mismatch shipped a stale pre-automation
+          # tarball on 2026-11-15; the Gate 2 build-identity check caught
+          # it (healthz served no "build" field after a "green" deploy).
+          tar -czf autq-staging.tar.gz -C . autq
+          rsync -a autq-staging.tar.gz autq-staging-deploy:/srv/vps-incoming/
       - name: Deploy (deploy contract swaps the tree and health-checks)
         run: ssh autq-staging-deploy 'sudo -n /usr/local/sbin/vps-deploy autq-staging'
 
