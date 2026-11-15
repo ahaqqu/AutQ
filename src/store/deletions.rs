@@ -28,7 +28,7 @@ pub struct PurgeResult {
 }
 
 fn now_unix() -> i64 {
-    crate::oidc::token::now_unix() as i64
+    crate::util::time::now_unix() as i64
 }
 
 fn google_subject_hash(google_subject: &str) -> String {

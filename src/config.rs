@@ -7,7 +7,6 @@
 //! [`crate::envfile`] (audit 2026-11-15 L10: this module parses, it no longer
 //! touches secret files).
 
-use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -38,33 +37,9 @@ const DEFAULT_RATE_LIMIT_CALLBACK_PER_SEC: u64 = 10;
 /// JWKS (§4.9 item 11): generous burst for RPs revalidating after rotation.
 const DEFAULT_RATE_LIMIT_JWKS_PER_SEC: u64 = 50;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Environment {
-    Dev,
-    Staging,
-    Production,
-}
+pub use posture::Environment;
 
-impl Environment {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "dev" | "development" => Some(Environment::Dev),
-            "staging" => Some(Environment::Staging),
-            "production" | "prod" => Some(Environment::Production),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for Environment {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Environment::Dev => "dev",
-            Environment::Staging => "staging",
-            Environment::Production => "production",
-        })
-    }
-}
+mod posture;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -116,12 +91,8 @@ impl Config {
         let public_url = env_str("AUTQ_PUBLIC_URL", DEFAULT_PUBLIC_URL);
         let public_url = public_url.trim_end_matches('/').to_owned();
         let db_url = env_str("AUTQ_DB_URL", DEFAULT_DB_URL);
-        let env_name = env_str("AUTQ_ENV", "dev");
-        let environment = Environment::parse(&env_name).ok_or_else(|| {
-            AppError::Config(format!(
-                "AUTQ_ENV must be dev|staging|production, got {env_name:?}"
-            ))
-        })?;
+        // Fail-closed posture selectors (see config/posture.rs).
+        let environment = posture::parse_environment(env_opt_str("AUTQ_ENV").as_deref())?;
 
         let audit_hmac_key = match env_path("AUTQ_AUDIT_HMAC_KEY_FILE") {
             Some(path) => read_key_file(&path)?,
@@ -170,19 +141,20 @@ impl Config {
                 "AUTQ_SESSION_TTL_ABSOLUTE_SECS must be ≥ AUTQ_SESSION_TTL_SLIDING_SECS".to_owned(),
             ));
         }
-        let (default_cookie_name, default_secure) = if environment == Environment::Dev {
-            ("autq_session", false)
+        // (The Secure default is chosen inside `resolve_session_cookie_secure`.)
+        let default_cookie_name = if environment == Environment::Dev {
+            "autq_session"
         } else {
             // `__Host-` prefix: the browser enforces host-only, Secure, Path=/
             // (§4.5 D10). Requires TLS in front (nginx + certbot, §5).
-            ("__Host-autq_session", true)
+            "__Host-autq_session"
         };
         let session_cookie_name = env_str("AUTQ_SESSION_COOKIE", default_cookie_name);
-        let session_cookie_secure = if env_opt_str("AUTQ_SESSION_COOKIE_SECURE").is_some() {
-            env_opt_str("AUTQ_SESSION_COOKIE_SECURE").as_deref() == Some("true")
-        } else {
-            default_secure
-        };
+        let session_cookie_secure = posture::resolve_session_cookie_secure(
+            environment,
+            env_opt_str("AUTQ_SESSION_COOKIE_SECURE").as_deref(),
+            env_opt_str("AUTQ_ALLOW_INSECURE_SESSION_COOKIE").as_deref(),
+        )?;
 
         // RS256 signing keys (§4.4/A5): AUTQ_KEYS_DIR (multi-key, rotation
         // with overlap) or the single AUTQ_SIGNING_KEY_FILE; exactly one.

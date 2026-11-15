@@ -36,7 +36,7 @@ No promotion without **all three** green:
 | Gate | Command |
 |---|---|
 | 1. Repo suite (CI) | `cargo test` — includes the full in-process conformance subset (`tests/oidc_core.rs`: redirect match, state, nonce, code replay, PKCE plain, wrong-aud, expired code, iss echo, tamper rejection) |
-| 2. Staging prober | `cargo run --bin autq-smoke -- --base-url https://autq-staging.ahaqqu.com --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback` (exit 0) — **automated**: runs on every main push in `.github/workflows/deploy-staging.yml` right after the staging deploy, and again as a promotion precondition in `promote-prod.yml` |
+| 2. Staging prober | `cargo run --bin autq-smoke -- --base-url https://autq-staging.ahaqqu.com --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback --expected-build "$(git rev-parse HEAD)"` (exit 0) — the build check binds the gate to the artifact (audit 2026-11-15 #6) — **automated**: runs on every main push in `.github/workflows/deploy-staging.yml` right after the staging deploy, and again as a promotion precondition in `promote-prod.yml` |
 | 3. Staging full login flow | `SMOKE_FIXED_PORT=8989 node scripts/smoke/smoke.mjs --base-url https://autq-staging.ahaqqu.com` (exit 0; the port must be the probe RP's registered literal — exact match allows no wildcards). No credentials needed while the profile session (`~/.cache/autq-smoke-profile`) is live — the script types nothing and aborts cleanly if Google asks; re-warm once attended (`SMOKE_HEADED=1` + staging credentials) when that happens. Deliberately not in CI: it would store the staging Google password in CI secrets and type it headless from datacenter IPs into Google's bot detection |
 
 Then, and only then:

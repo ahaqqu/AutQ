@@ -507,7 +507,7 @@ async fn expired_code_fails_the_atomic_verdict() {
             nonce: None,
             auth_time: 0,
         },
-        autq::oidc::token::now_unix() as i64,
+        autq::util::time::now_unix() as i64,
     )
     .await
     .unwrap();
@@ -521,7 +521,7 @@ async fn expired_code_fails_the_atomic_verdict() {
 
     let mut tx = state.pool.begin().await.unwrap();
     let won =
-        autq::store::codes::consume_in_tx(&mut tx, code_hash, autq::oidc::token::now_unix() as i64)
+        autq::store::codes::consume_in_tx(&mut tx, code_hash, autq::util::time::now_unix() as i64)
             .await
             .unwrap();
     drop(tx);
@@ -594,7 +594,7 @@ async fn expired_code_rejected() {
 
     // Plant an already-expired code (TTL is 60s per T1).
     let (raw_code, code_hash) = autq::store::codes::generate();
-    let old = autq::oidc::token::now_unix() as i64 - 3600;
+    let old = autq::util::time::now_unix() as i64 - 3600;
     autq::store::codes::insert(
         &state.pool,
         &autq::store::codes::NewAuthCode {
@@ -624,7 +624,7 @@ async fn auth_code_sweep_deletes_only_expired_codes() {
     support::tracing_init();
     let state = test_state_with_google(String::new()).await;
 
-    let now = autq::oidc::token::now_unix() as i64;
+    let now = autq::util::time::now_unix() as i64;
     let (expired_raw, expired_hash) = autq::store::codes::generate();
     autq::store::codes::insert(
         &state.pool,
