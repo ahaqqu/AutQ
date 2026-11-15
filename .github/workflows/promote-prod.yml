@@ -1,0 +1,111 @@
+# Production promotion (A8 §8 hard gate), triggered by hand — the manual
+# dispatch IS the approval (required-reviewers environment rules need a
+# paid plan for private repos). The runbook's precondition is enforced
+# here, not trusted: this workflow re-runs the Gate 2 prober against
+# STAGING for the exact commit being promoted, and refuses to touch prod
+# if it is not green.
+#
+# Run it from the GitHub UI (Actions → Promote to production → Run) or:
+#   gh workflow run promote-prod --ref <commit-or-main>
+#
+# Gate 3 (full browser login, scripts/smoke) stays an attended runbook
+# step and is required after any change that touches the Google leg or
+# the login/session surface; the SSO fast path makes reruns cheap while
+# the smoke profile session stays warm.
+
+name: Promote to production
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: prod-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: rust:1-bookworm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build release binaries
+        run: cargo build --release --bin autq --bin autq-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: autq-binaries
+          path: |
+            target/release/autq
+            target/release/autq-smoke
+          if-no-files-found: error
+
+  gate-2-precondition:
+    # §8: no promotion unless staging is green — checked HERE, on the exact
+    # tree being promoted, not assumed from a previous run.
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: autq-binaries
+      - name: Gate 2 precondition — staging prober must be green
+        run: |
+          chmod +x autq-smoke
+          ./autq-smoke \
+            --base-url https://autq-staging.ahaqqu.com \
+            --client-id smoke-probe \
+            --redirect-uri http://127.0.0.1:0/callback
+
+  deploy-prod:
+    runs-on: ubuntu-latest
+    needs: [build, gate-2-precondition]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: autq-binaries
+      - name: Set up the production deploy identity
+        env:
+          SSH_KEY: ${{ secrets.AUTQ_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf '%s\n' \
+            'Host autq-deploy' \
+            '  HostName 62.83.35.220' \
+            '  User autq-deploy' \
+            '  IdentityFile ~/.ssh/deploy_key' \
+            '  IdentitiesOnly yes' \
+            '  StrictHostKeyChecking yes' \
+            > ~/.ssh/config
+      - name: Upload the artifact under this identity
+        run: |
+          # Same cross-identity rsync footgun as staging: clear before upload.
+          ssh autq-deploy 'rm -f /srv/vps-incoming/autq.tar.gz'
+          tar -czf autq.tar.gz -C . autq
+          rsync -a autq.tar.gz autq-deploy:/srv/vps-incoming/
+      - name: Deploy to production
+        run: ssh autq-deploy 'sudo -n /usr/local/sbin/vps-deploy autq'
+
+  gate-2-prod:
+    runs-on: ubuntu-latest
+    needs: deploy-prod
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: autq-binaries
+      - name: Post-deploy prober against production
+        run: |
+          chmod +x autq-smoke
+          ./autq-smoke \
+            --base-url https://autq.ahaqqu.com \
+            --client-id smoke-probe \
+            --redirect-uri https://probe.invalid/cb
