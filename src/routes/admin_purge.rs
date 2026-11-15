@@ -7,13 +7,13 @@
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
 use super::admin::admin_error;
-use super::admin_guard::{denied_audit, guard, PeerInfo};
+use super::admin_guard::denied_audit;
 use crate::audit::{record, AuditEvent, ACTOR_SYSTEM, RESULT_OK};
 use crate::state::AppState;
 use crate::store;
@@ -33,13 +33,8 @@ pub struct PurgeSubject {
 /// (google_subject + confirm_sub), audited with the hashed subject_tag.
 pub async fn purge_subject(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    peer: PeerInfo,
     Json(body): Json<PurgeSubject>,
 ) -> Response {
-    if let Some(deny) = guard(&state, &headers, peer.map(|ext| ext.0)).await {
-        return deny;
-    }
     // Look up first to confirm the operator's sub matches (fail closed).
     // A DB error is a server failure, not "unknown subject": audited 500,
     // never a bare 404 that masks an outage as an empty registry.

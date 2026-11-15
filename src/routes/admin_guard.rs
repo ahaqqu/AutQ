@@ -13,16 +13,34 @@
 //! (A7): it is never proxied publicly.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
-use axum::extract::ConnectInfo;
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::Extension;
 use axum::Json;
 
 use crate::audit::{record, AuditEvent, ACTOR_SYSTEM, RESULT_DENIED};
 use crate::state::AppState;
 use crate::util::ct_eq;
+
+/// The seal as middleware (audit 2026-11-15 #5): runs ahead of any handler
+/// extractor, so a fallible `Json` rejection (415/400/422 naming the request
+/// schema) can neither leak the sealed surface nor skip the denial audit.
+/// The five `/internal/admin/*` routes are assembled in a sub-router layered
+/// with this; handlers keep their extractors but only ever execute for
+/// guard-cleared requests.
+pub(super) async fn seal(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+    // ConnectInfo rides in request extensions (`into_make_service_with_
+    // connect_info` in production); absent for in-process calls (tests),
+    // which are loopback by construction.
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().cloned();
+    if let Some(deny) = guard(&state, req.headers(), peer).await {
+        return deny;
+    }
+    next.run(req).await
+}
 
 /// Guard: shut when unconfigured; constant-time token compare; loopback peer
 /// check when the socket peer is known (behind nginx on the VPS the peer is
@@ -86,10 +104,6 @@ fn forbidden() -> Response {
     )
         .into_response()
 }
-
-/// The admin peer extractor: ConnectInfo rides in request extensions
-/// (`into_make_service_with_connect_info` in production); absent → None.
-pub(super) type PeerInfo = Option<Extension<ConnectInfo<SocketAddr>>>;
 
 /// Audit a denied admin attempt (§4.9 item 5: failed validations are logged).
 pub(super) async fn denied_audit(state: &AppState, action: &str, reason: &str) {

@@ -44,6 +44,153 @@ fn admin_request(
         .unwrap()
 }
 
+/// A POST with explicit control over the Content-Type header (the seal
+/// regression probes need requests the `Json` extractor would reject).
+fn raw_post(
+    path: &str,
+    body: &str,
+    content_type: Option<&str>,
+    token: Option<&str>,
+) -> Request<Body> {
+    let mut builder = Request::builder().method("POST").uri(path);
+    if let Some(ct) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, ct);
+    }
+    if let Some(token) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    builder.body(Body::from(body.to_owned())).unwrap()
+}
+
+const SEAL_POST_ROUTES: [&str; 4] = [
+    "/internal/admin/clients",
+    "/internal/admin/clients/revoke",
+    "/internal/admin/grants",
+    "/internal/admin/subjects/purge",
+];
+
+/// Audit 2026-11-15 #5 (routes/admin_guard.rs:guard-after-extractor): the
+/// seal must run ahead of handler extraction. Before the fix, a `Json`
+/// rejection answered 415/400/422 naming the request schema — leaking that
+/// the sealed surface exists — with zero audit rows. Now every
+/// extractor-rejected POST meets the sealed 404 first.
+#[tokio::test]
+async fn extractor_rejections_cannot_bypass_the_seal() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    // Unconfigured admin surface: the seal is a constant 404, silently.
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+
+    for path in SEAL_POST_ROUTES {
+        let probes = [
+            // malformed JSON (old: 400 naming the parse error)
+            raw_post(path, "{ not json", Some("application/json"), None),
+            // schema-incomplete body (old: 422 naming client_id/google_subject)
+            raw_post(path, "{}", Some("application/json"), None),
+            // missing Content-Type (old: 415 naming application/json)
+            raw_post(path, "{}", None, None),
+        ];
+        for request in probes {
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "sealed 404 on {path}, never an extractor rejection"
+            );
+            let body: serde_json::Value =
+                serde_json::from_str(&body_string(response.into_body()).await).unwrap();
+            assert_eq!(body, serde_json::json!({ "error": "not_found" }));
+        }
+    }
+
+    // Zero audit rows: the seal does not disclose, and nothing got in.
+    let rows = autq::audit::recent(&state, 50).await.unwrap();
+    assert!(rows.is_empty(), "no audit rows for sealed probes: {rows:?}");
+    let (clients,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM clients")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(clients, 0, "nothing mutated");
+
+    mock.shutdown().await;
+}
+
+/// The configured half of the same fingerprint: a wrong bearer must be
+/// answered 401 + one denied audit row even when the body would be rejected
+/// by the `Json` extractor (before the fix these were 415/400/422 with no
+/// audit trail).
+#[tokio::test]
+async fn wrong_bearer_extractor_rejections_are_denied_and_audited() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_full(&mock.base_url, Some(ADMIN_TOKEN)).await;
+    let app = support::test_router(state.clone());
+
+    let probes: [(&str, &str, Option<&str>); 3] = [
+        ("malformed json", "{ not json", Some("application/json")),
+        ("no content-type", "{}", None),
+        ("schema-incomplete", "{}", Some("application/json")),
+    ];
+    for (note, body, content_type) in probes {
+        let response = app
+            .clone()
+            .oneshot(raw_post(
+                "/internal/admin/clients",
+                body,
+                content_type,
+                Some("definitely-wrong"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "wrong bearer is 401 even for extractor-rejected body ({note})"
+        );
+    }
+
+    // Exactly one denied admin.access row per probe — every denial audited.
+    let rows = autq::audit::recent(&state, 50).await.unwrap();
+    let denied = rows
+        .iter()
+        .filter(|r| r.action == "admin.access" && r.result == "denied")
+        .count();
+    assert_eq!(denied, probes.len(), "one audit row per denied probe");
+
+    // Control: a well-formed POST with a wrong bearer keeps the same
+    // verdict (and creates nothing).
+    let response = app
+        .clone()
+        .oneshot(admin_request(
+            "POST",
+            "/internal/admin/clients",
+            Some("definitely-wrong"),
+            Some(serde_json::json!({
+                "client_id": "probe-seal",
+                "kind": "rp",
+                "redirect_uris": ["https://probe-seal.test/cb"],
+            })),
+            &[],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let rows = autq::audit::recent(&state, 50).await.unwrap();
+    let denied = rows
+        .iter()
+        .filter(|r| r.action == "admin.access" && r.result == "denied")
+        .count();
+    assert_eq!(denied, probes.len() + 1);
+    let (clients,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM clients")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(clients, 0, "wrong bearer never mutates");
+
+    mock.shutdown().await;
+}
+
 #[tokio::test]
 async fn admin_surface_is_shut_without_token() {
     support::tracing_init();
