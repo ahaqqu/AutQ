@@ -60,6 +60,30 @@ Appendix B); each implementation PR closes the T-ticket it supersedes.
   mismatch, code replay, PKCE `plain`, wrong `aud` are all rejected
   (§4.3 conformance subset, A8).
 
+## Deploy verification (agent-run — never handed back to the owner)
+
+Shipping a build is not done until it is proven live. After any merge that
+reaches staging (`deploy-staging.yml`) or production (`promote-prod.yml`),
+the agent verifies the rollout itself:
+
+1. Watch the workflow to green (`gh run watch`), then `curl <host>/healthz`
+   and require `build` == the merged SHA (the §8 artifact binding).
+2. Gate 2 runs in CI for both hosts; if a host was not covered by that
+   exact build, run `autq-smoke --base-url <host> --expected-build <sha>`
+   directly.
+3. Gate 3 runs **locally, on the owner's machine** (never from CI —
+   see `scripts/smoke/README.md`), credential-free from the warm profile:
+   `SMOKE_FIXED_PORT=8989 node scripts/smoke/smoke.mjs --base-url
+   https://autq-staging.ahaqqu.com`. It types nothing and aborts cleanly
+   if the `~/.cache/autq-smoke-profile` session has died; the only owner
+   step is the one-time attended re-warm (`SMOKE_HEADED=1`). Run it again
+   against production after any promotion that touched the Google leg or
+   the login/session surface.
+4. Report outcomes with evidence (exit code, check tallies). A red or
+   skipped gate is never "done"; production promotion is never dispatched
+   while staging's binding gate is red, and a failed rollout is reported
+   with the journal/log line that names the cause, not a guess.
+
 ## PR discipline
 
 - Stacked PRs, one A-ticket each; the PR body states what superseded
