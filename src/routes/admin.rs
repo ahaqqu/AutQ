@@ -1,6 +1,8 @@
 //! Sealed admin surface (§4.6): client registration, listing, revocation,
 //! and the per-app grant kill switch. The shared sealing discipline lives in
-//! `admin_guard`; the identity-purge op in `admin_purge` (A10).
+//! `admin_guard` and runs as a middleware layer **ahead of handler
+//! extraction** (audit 2026-11-15 #5 — extractor rejections must not bypass
+//! the seal); the identity-purge op in `admin_purge` (A10).
 //!
 //! Sealing discipline (DokumenQ `/v1/internal/admin/*` pattern):
 //! - disabled entirely unless `AUTQ_ADMIN_TOKEN_FILE` is configured (fail
@@ -9,7 +11,8 @@
 //!   entropy tokens, hash-at-rest elsewhere);
 //! - loopback peer check when the socket peer is known (behind nginx on the
 //!   VPS the peer is nginx itself on 127.0.0.1);
-//! - every accepted operation audited (§4.9 item 5: client changes).
+//! - every denied attempt audited (§4.9 item 5), every accepted operation
+//!   audited (client changes).
 //!
 //! This path is additionally excluded from public exposure by the nginx site
 //! (A7): it is never proxied publicly.
@@ -17,12 +20,11 @@
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
-use super::admin_guard::{guard, PeerInfo};
 use crate::audit::{record, AuditEvent, ACTOR_SYSTEM, RESULT_OK};
 use crate::state::AppState;
 use crate::store;
@@ -68,13 +70,8 @@ pub(super) fn admin_error(status: StatusCode, message: &str) -> Response {
 
 pub async fn register_client(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    peer: PeerInfo,
     Json(body): Json<RegisterClient>,
 ) -> Response {
-    if let Some(deny) = guard(&state, &headers, peer.map(|ext| ext.0)).await {
-        return deny;
-    }
     let Some(kind) = store::clients::Kind::parse(&body.kind) else {
         return admin_error(StatusCode::BAD_REQUEST, "kind must be rp|service");
     };
@@ -172,14 +169,7 @@ pub async fn register_client(
         .into_response()
 }
 
-pub async fn list_clients(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    peer: PeerInfo,
-) -> Response {
-    if let Some(deny) = guard(&state, &headers, peer.map(|ext| ext.0)).await {
-        return deny;
-    }
+pub async fn list_clients(State(state): State<Arc<AppState>>) -> Response {
     match store::clients::list(&state.pool).await {
         Ok(rows) => (StatusCode::OK, Json(serde_json::json!({ "clients": rows }))).into_response(),
         Err(err) => {
@@ -191,13 +181,8 @@ pub async fn list_clients(
 
 pub async fn revoke_client(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    peer: PeerInfo,
     Json(body): Json<RevokeClient>,
 ) -> Response {
-    if let Some(deny) = guard(&state, &headers, peer.map(|ext| ext.0)).await {
-        return deny;
-    }
     match store::clients::revoke(&state.pool, &body.client_id).await {
         Ok(true) => {
             record(
@@ -227,15 +212,7 @@ pub async fn revoke_client(
     }
 }
 
-pub async fn set_grant(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    peer: PeerInfo,
-    Json(body): Json<SetGrant>,
-) -> Response {
-    if let Some(deny) = guard(&state, &headers, peer.map(|ext| ext.0)).await {
-        return deny;
-    }
+pub async fn set_grant(State(state): State<Arc<AppState>>, Json(body): Json<SetGrant>) -> Response {
     if body.status != "allow" && body.status != "denied" {
         return admin_error(StatusCode::BAD_REQUEST, "status must be allow|denied");
     }

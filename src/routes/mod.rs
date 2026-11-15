@@ -37,16 +37,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             state.config.session_ttl_sliding_secs as i64,
         )));
 
-    Router::new()
-        .route("/healthz", get(health::healthz))
-        .route("/", get(home::home))
-        .route("/login", get(login::login_page))
-        .route("/login/google", get(google::start))
-        .route("/login/google/callback", get(google::callback))
-        .route("/logout", post(home::logout))
-        // OIDC core (A3, §4.3)
-        .route("/authorize", get(authorize::authorize))
-        // Sealed admin surface (A4, §4.6) — never proxied publicly (A7)
+    // Sealed admin surface (A4, §4.6) — never proxied publicly (A7). Built
+    // as a sub-router layered with the seal so it runs BEFORE handler
+    // extraction: a fallible `Json` rejection must never leak the surface
+    // or skip the denial audit (audit 2026-11-15 #5).
+    let admin = Router::new()
         .route(
             "/internal/admin/clients",
             post(admin::register_client).get(admin::list_clients),
@@ -57,6 +52,21 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/internal/admin/subjects/purge",
             post(admin_purge::purge_subject),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            admin_guard::seal,
+        ));
+
+    Router::new()
+        .route("/healthz", get(health::healthz))
+        .route("/", get(home::home))
+        .route("/login", get(login::login_page))
+        .route("/login/google", get(google::start))
+        .route("/login/google/callback", get(google::callback))
+        .route("/logout", post(home::logout))
+        // OIDC core (A3, §4.3)
+        .route("/authorize", get(authorize::authorize))
+        .merge(admin)
         .route("/token", post(token::token))
         .route(
             "/.well-known/openid-configuration",
