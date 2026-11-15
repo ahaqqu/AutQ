@@ -275,3 +275,127 @@ async fn non_limited_paths_are_unaffected() {
 
     mock.shutdown().await;
 }
+
+// Audit 2026-11-15 #1 (ratelimit.rs:Scope:classify:HEAD-serves-GET-routes):
+// axum serves HEAD through the GET handler, so HEAD must burn the same
+// per-IP budget — before the fix, HEAD matched no scope and executed the
+// full handlers un-budgeted.
+#[tokio::test]
+async fn head_burns_the_same_get_budget_on_authorize() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_tuned(&mock.base_url, None, &[support::SIGNING_KEY_PEM], 20).await;
+    let state = {
+        let mut config = (*state.config).clone();
+        config.rate_limit_authorize_per_sec = 1;
+        let mut app_state = (*state).clone();
+        app_state.limiters = autq::ratelimit::Limiters::new(&config);
+        app_state.config = std::sync::Arc::new(config);
+        std::sync::Arc::new(app_state)
+    };
+    let app = support::test_router(state);
+
+    let send = |method: &'static str| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri("/authorize?client_id=probe-head-zzz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    // First GET passes the limiter (and fails downstream as an unknown
+    // client — not our concern); the budget is now exhausted.
+    let first = send("GET").await;
+    assert_eq!(first.status(), StatusCode::BAD_REQUEST);
+    assert_ne!(
+        first.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "precondition: budget not yet exhausted"
+    );
+    // Second GET is denied by the limiter.
+    let second = send("GET").await;
+    assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+    // HEAD is served by the same handler, so it must be denied by the same
+    // exhausted budget — never forwarded un-budgeted.
+    let head = send("HEAD").await;
+    assert_eq!(
+        head.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "HEAD must burn the GET budget, not bypass it"
+    );
+
+    mock.shutdown().await;
+}
+
+// Audit 2026-11-15 #2 (ratelimit.rs:Scope:classify:callback-route-
+// unclassified): GET /login/google/callback is the only unauthenticated
+// route whose failure branches write append-only audit rows; the scope
+// bounds a flood, and the deny_audit_gate still caps the denial rows.
+#[tokio::test]
+async fn callback_flood_is_bounded_and_audit_stays_gated() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_tuned(&mock.base_url, None, &[support::SIGNING_KEY_PEM], 20).await;
+    let state = {
+        let mut config = (*state.config).clone();
+        config.rate_limit_callback_per_sec = 1;
+        let mut app_state = (*state).clone();
+        app_state.limiters = autq::ratelimit::Limiters::new(&config);
+        app_state.config = std::sync::Arc::new(config);
+        std::sync::Arc::new(app_state)
+    };
+    let app = support::test_router(state.clone());
+
+    let mut limited = 0;
+    for _ in 0..10 {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/login/google/callback")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            limited += 1;
+        }
+    }
+    assert!(
+        limited >= 8,
+        "callback flood must be bounded, got {limited}/10"
+    );
+
+    // The append-only trail stays bounded: one gated rate_limit.denied row
+    // per (scope, ip) window, plus one login.google row per admitted
+    // request — never ten rows for ten requests.
+    let rows = autq::audit::recent(&state, 50).await.unwrap();
+    let denied_rows = rows
+        .iter()
+        .filter(|r| r.action == "rate_limit.denied")
+        .count();
+    let callback_rows = rows.iter().filter(|r| r.action == "login.google").count();
+    assert!(
+        denied_rows <= 1,
+        "deny_audit_gate must cap denial rows, got {denied_rows}"
+    );
+    assert!(
+        callback_rows <= 2,
+        "admitted callbacks only, got {callback_rows} audit rows"
+    );
+    assert!(
+        rows.len() <= 3,
+        "no one-to-one request-to-audit amplification, got {} rows",
+        rows.len()
+    );
+
+    mock.shutdown().await;
+}

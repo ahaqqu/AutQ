@@ -38,16 +38,28 @@ enum Scope {
     Authorize,
     Token,
     GoogleLogin,
+    /// `GET /login/google/callback` — the only *unauthenticated* route whose
+    /// failure branches write append-only audit rows (audit 2026-11-15 #2:
+    /// un-limited, one row per request). Classified into its own scope so a
+    /// flood cannot amplify into `audit_log` growth or upstream-leg work.
+    GoogleCallback,
     Jwks,
 }
 
 impl Scope {
     fn classify(path: &str, method: &axum::http::Method) -> Option<Scope> {
-        match (method, path) {
-            (m, "/authorize") if m == axum::http::Method::GET => Some(Scope::Authorize),
-            (m, "/token") if m == axum::http::Method::POST => Some(Scope::Token),
-            (m, "/login/google") if m == axum::http::Method::GET => Some(Scope::GoogleLogin),
-            (_, "/.well-known/jwks.json") => Some(Scope::Jwks),
+        // HEAD is served by the same handler as GET (axum's `get()` router
+        // falls through for HEAD and only strips the response body), so it
+        // burns the same per-IP budget — normalizing HEAD to GET-like here
+        // closes the bypass (audit 2026-11-15 #1: HEAD previously matched
+        // no scope and executed the full handlers un-budgeted).
+        let get_like = method == axum::http::Method::GET || method == axum::http::Method::HEAD;
+        match path {
+            "/authorize" if get_like => Some(Scope::Authorize),
+            "/token" if method == axum::http::Method::POST => Some(Scope::Token),
+            "/login/google" if get_like => Some(Scope::GoogleLogin),
+            "/login/google/callback" if get_like => Some(Scope::GoogleCallback),
+            "/.well-known/jwks.json" => Some(Scope::Jwks),
             _ => None,
         }
     }
@@ -57,6 +69,7 @@ impl Scope {
             Scope::Authorize => "authorize",
             Scope::Token => "token",
             Scope::GoogleLogin => "google_login",
+            Scope::GoogleCallback => "google_callback",
             Scope::Jwks => "jwks",
         }
     }
@@ -67,6 +80,16 @@ impl Scope {
             Scope::Authorize => Quota::per_second(n(config.rate_limit_authorize_per_sec)),
             Scope::Token => Quota::per_second(n(config.rate_limit_token_per_sec)),
             Scope::GoogleLogin => Quota::per_second(n(config.rate_limit_login_per_sec)),
+            // The callback has its own knob (`AUTQ_RATE_LIMIT_CALLBACK_PER_SEC`,
+            // default 10/s — more headroom than the human-paced 5/s login
+            // start because a fleet's sign-ins fan out here concurrently,
+            // yet tight enough that unauthenticated volume cannot convert
+            // one-to-one into audit rows). Not shared with `GoogleLogin`:
+            // the two legs of one round-trip have distinct cost shapes
+            // (start mints a session row; callback does an upstream token
+            // exchange + user upsert), and a shared bucket would let a
+            // burst on one leg starve the other.
+            Scope::GoogleCallback => Quota::per_second(n(config.rate_limit_callback_per_sec)),
             // JWKS: RPs revalidate at most ~1/min after rotation; a small
             // burst covers a fleet fanning out (§4.9 item 11).
             Scope::Jwks => Quota::per_second(n(config.rate_limit_jwks_per_sec)),
@@ -93,6 +116,7 @@ impl Limiters {
             Scope::Authorize,
             Scope::Token,
             Scope::GoogleLogin,
+            Scope::GoogleCallback,
             Scope::Jwks,
         ] {
             inner.insert(scope, RateLimiter::keyed(scope.quota(config)));
