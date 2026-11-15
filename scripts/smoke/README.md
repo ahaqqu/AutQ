@@ -46,11 +46,21 @@ that the authorize response targets the exact registered URI.
 ## Run (the promotion gate)
 
 ```sh
-export SMOKE_GOOGLE_EMAIL=staging-bot@ahaqqu.com      # DEDICATED staging account
-export SMOKE_GOOGLE_PASSWORD=…                        # never production creds (D8)
 SMOKE_FIXED_PORT=8989 node smoke.mjs --base-url https://autq-staging.ahaqqu.com
 cargo run --bin autq-smoke -- --base-url https://autq-staging.ahaqqu.com \
   --client-id smoke-probe --redirect-uri http://127.0.0.1:0/callback
+```
+
+`SMOKE_GOOGLE_EMAIL` / `SMOKE_GOOGLE_PASSWORD` are **optional** (a dedicated
+staging account only — never production creds, D8). The persistent profile
+(`~/.cache/autq-smoke-profile`) keeps that account signed in, so the normal
+run types nothing. If the profile session has died and Google asks for a
+login, the run aborts cleanly with re-warm instructions instead of typing
+anything; re-warm it once, attended:
+
+```sh
+SMOKE_HEADED=1 SMOKE_GOOGLE_EMAIL=staging-bot@ahaqqu.com SMOKE_GOOGLE_PASSWORD=… \
+  SMOKE_FIXED_PORT=8989 node smoke.mjs --base-url https://autq-staging.ahaqqu.com
 ```
 
 ## Google-leg caveats

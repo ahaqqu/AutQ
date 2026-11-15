@@ -16,7 +16,7 @@ name: Deploy staging
 on:
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "**.md", ".agents/**"]
+    paths-ignore: ["docs/**", "**.md", ".agents/**", "scripts/**"]
   workflow_dispatch:
 
 concurrency:

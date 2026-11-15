@@ -14,8 +14,12 @@
 //   - staging reachable, `smoke-probe` RP registered with the callback origin
 //     (run with SMOKE_FIXED_PORT=<port> and register that exact URI — exact
 //     redirect match allows no wildcards)
-//   - SMOKE_GOOGLE_EMAIL / SMOKE_GOOGLE_PASSWORD: a DEDICATED staging Google
-//     account (never production credentials — D8)
+//   - SMOKE_GOOGLE_EMAIL / SMOKE_GOOGLE_PASSWORD are OPTIONAL: the persistent
+//     profile carries the DEDICATED staging account's session (never
+//     production credentials — D8), and a live session is never asked for
+//     them. Provided, they are typed only if Google actually asks. Unset,
+//     nothing is ever typed — if Google asks anyway, the run aborts with
+//     re-warm instructions instead of risking a wrong password.
 //
 // Usage:
 //   node smoke.mjs [--base-url https://autq-staging.ahaqqu.com]
@@ -44,9 +48,22 @@ const HEADLESS = !process.env.SMOKE_HEADED;
 // the authorize redirect as unregistered.
 const FIXED_PORT = Number.parseInt(process.env.SMOKE_FIXED_PORT ?? "", 10);
 
-if (!GOOGLE_EMAIL || !GOOGLE_PASSWORD) {
-  console.error("SMOKE_GOOGLE_EMAIL / SMOKE_GOOGLE_PASSWORD required (staging-only account, never production)");
-  process.exit(2);
+// Credentials are optional (audit 2026-11-15 follow-up): the persistent
+// profile keeps the staging account signed in, so the normal run never
+// needs them. Without them the script refuses to type ANYTHING — if the
+// session has died and Google asks, it aborts with re-warm instructions
+// instead of typing a placeholder password into Google's anti-abuse flow.
+const CREDS_PROVIDED = Boolean(GOOGLE_EMAIL && GOOGLE_PASSWORD);
+const CREDS_REWARM =
+  "Google asked for a login and no credentials were provided. " +
+  "Re-warm the profile session attended, then rerun:\n" +
+  "  SMOKE_HEADED=1 SMOKE_GOOGLE_EMAIL=<staging-bot> SMOKE_GOOGLE_PASSWORD=… " +
+  `node scripts/smoke/smoke.mjs --base-url ${BASE_URL}`;
+if (!CREDS_PROVIDED) {
+  console.error(
+    "note: SMOKE_GOOGLE_EMAIL/PASSWORD unset — relying on the profile session " +
+      "(nothing will be typed; the run aborts cleanly if Google asks)",
+  );
 }
 
 const b64url = (buf) => buf.toString("base64url");
@@ -116,6 +133,12 @@ const context = await chromium.launchPersistentContext(profileDir, {
   viewport: null,
 });
 const page = context.pages()[0] ?? (await context.newPage());
+// A credential-entry point appeared without credentials provided. Refuse to
+// type anything (a wrong password typed into Google is how bot accounts get
+// flagged) and point the operator at the attended re-warm.
+const refuseWithoutCreds = () => {
+  throw Object.assign(new Error(CREDS_REWARM), { cleanAbort: true });
+};
 try {
   await page.goto(authorizeUrl.toString(), { waitUntil: "networkidle" });
 
@@ -156,26 +179,42 @@ try {
   if (googleHopped) {
     const identifier = page.locator("#identifierId");
     if (await identifier.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
+      if (!CREDS_PROVIDED) refuseWithoutCreds();
       await identifier.fill(GOOGLE_EMAIL);
       await page.keyboard.press("Enter");
     }
     const passwd = page.locator('input[name="Passwd"]');
     if (await passwd.waitFor({ timeout: 20_000 }).then(() => true).catch(() => false)) {
+      if (!CREDS_PROVIDED) refuseWithoutCreds();
       await passwd.fill(GOOGLE_PASSWORD);
       await page.keyboard.press("Enter");
     }
-    const chooser = page.locator(`[data-identifier="${GOOGLE_EMAIL}"]`);
+    // Account chooser: without credentials we cannot know which account to
+    // pick, so ANY chooser aborts; with them, match the staging account.
+    const chooser = page.locator(
+      CREDS_PROVIDED ? `[data-identifier="${GOOGLE_EMAIL}"]` : "[data-identifier]",
+    );
     if (await chooser.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
+      if (!CREDS_PROVIDED) refuseWithoutCreds();
       await chooser.click();
     }
     // Google's current consent screen: a "Continue" button (the old
     // #submit_approve_access id is gone). Approval is remembered per
-    // account+client, so later runs skip this screen entirely.
+    // account+client, so later runs skip this screen entirely. Consent
+    // involves no credentials — click it whenever shown.
     const approve = page.locator('button:has-text("Continue")');
     if (await approve.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
       await approve.click();
     }
     await page.waitForURL((u) => !String(u).includes("accounts.google.com"), { timeout: 60_000 });
+  }
+} catch (err) {
+  if (err?.cleanAbort) {
+    // No check spam, no stack trace: one actionable line, clean exit code.
+    console.error(`ABORT: ${CREDS_REWARM}`);
+    process.exitCode = 3;
+  } else {
+    throw err;
   }
 } finally {
   // The callback may race the waitForURL; give it a beat before teardown.
