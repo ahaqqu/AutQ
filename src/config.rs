@@ -31,6 +31,10 @@ const DEFAULT_M2M_TOKEN_TTL_SECS: u64 = 900;
 const DEFAULT_RATE_LIMIT_AUTHORIZE_PER_SEC: u64 = 20;
 const DEFAULT_RATE_LIMIT_TOKEN_PER_SEC: u64 = 20;
 const DEFAULT_RATE_LIMIT_LOGIN_PER_SEC: u64 = 5;
+/// Google callback leg (audit 2026-11-15 #2): own scope so unauthenticated
+/// callback volume cannot convert one-to-one into audit rows; more headroom
+/// than the human-paced login start (fleet sign-ins fan out here).
+const DEFAULT_RATE_LIMIT_CALLBACK_PER_SEC: u64 = 10;
 /// JWKS (§4.9 item 11): generous burst for RPs revalidating after rotation.
 const DEFAULT_RATE_LIMIT_JWKS_PER_SEC: u64 = 50;
 
@@ -102,6 +106,7 @@ pub struct Config {
     pub rate_limit_authorize_per_sec: u64,
     pub rate_limit_token_per_sec: u64,
     pub rate_limit_login_per_sec: u64,
+    pub rate_limit_callback_per_sec: u64,
     pub rate_limit_jwks_per_sec: u64,
 }
 
@@ -220,6 +225,10 @@ impl Config {
             "AUTQ_RATE_LIMIT_LOGIN_PER_SEC",
             &DEFAULT_RATE_LIMIT_LOGIN_PER_SEC.to_string(),
         )?;
+        let rate_limit_callback_per_sec = env_parsed(
+            "AUTQ_RATE_LIMIT_CALLBACK_PER_SEC",
+            &DEFAULT_RATE_LIMIT_CALLBACK_PER_SEC.to_string(),
+        )?;
         let rate_limit_jwks_per_sec = env_parsed(
             "AUTQ_RATE_LIMIT_JWKS_PER_SEC",
             &DEFAULT_RATE_LIMIT_JWKS_PER_SEC.to_string(),
@@ -260,6 +269,7 @@ impl Config {
             rate_limit_authorize_per_sec,
             rate_limit_token_per_sec,
             rate_limit_login_per_sec,
+            rate_limit_callback_per_sec,
             rate_limit_jwks_per_sec,
         })
     }

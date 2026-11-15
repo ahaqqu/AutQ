@@ -100,6 +100,7 @@ pub async fn test_state_tuned(
         rate_limit_authorize_per_sec: 20,
         rate_limit_token_per_sec: token_limit_per_sec,
         rate_limit_login_per_sec: 5,
+        rate_limit_callback_per_sec: 10,
         rate_limit_jwks_per_sec: 50,
     };
     AppState::new(pool, config)
