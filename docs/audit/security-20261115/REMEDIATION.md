@@ -6,7 +6,7 @@ Human-owned status tracker for the seven confirmed findings in
 `coverage-ledger.json`) are the audit's output and stay byte-frozen after the
 run — remediation status lives here, keyed by the finding's fingerprint.
 
-Updated: 2026-11-15.
+Updated: 2026-11-15 (NV leads validated same day — see below).
 
 ## Confirmed findings
 
@@ -24,13 +24,78 @@ Deployed binary at close: build `2a9a076` (= AutQ commit `2a9a076`, which
 postdates every AutQ remediation PR above), served by both
 `https://autq.ahaqqu.com/healthz` and `https://autq-staging.ahaqqu.com/healthz`.
 
-## Needs-validation leads
+## Needs-validation leads — validated 2026-11-15
 
-The four leads in [NEEDS-VALIDATION.md](NEEDS-VALIDATION.md) stay **open
-leads** — each is a single named, owner-observable fact away from a verdict.
-AutQ PR #40 landed code-side hardening for the code-adjacent parts (strict
-posture parsing, aborting time anchors, draft hygiene); the deployment-side
-facts remain unchecked and are not claimed resolved here.
+All four leads in [NEEDS-VALIDATION.md](NEEDS-VALIDATION.md) are now settled:
+each named owner-observable fact was observed on the box / in GitHub settings
+on 2026-11-15, and the structural halves the leads identified were closed.
+The lead file itself stays byte-frozen (run artifact); the dispositions live
+here.
+
+### NV-1 · dev-posture-default-and-cookie-secure-parse — **validated: no live downgrade**
+
+- Live env files (root-read on the box): production `AUTQ_ENV=production`,
+  staging `AUTQ_ENV=staging` — exactly the hardened posture, no drift edits.
+  `AUTQ_SESSION_COOKIE_SECURE` is absent from both files, so the effective
+  flag rides the hardened default, not a parse of a hand-set value.
+- Live cookies (one unauthenticated GET per host): `Set-Cookie:
+  __Host-autq_session=…; HttpOnly; SameSite=Lax; Secure; Path=/;
+  Max-Age=604800` on **both** hosts — `__Host-` binding present and
+  RFC 6265bis-valid, transport binding on. The feared `__Host-`-without-
+  `Secure` sign-in outage does not exist.
+- Code half closed by PR #40 (strict flag parse rejects unrecognized values;
+  `AUTQ_ALLOW_INSECURE_SESSION_COOKIE` explicit escape required for
+  `secure=false` in staging/production), deployed in build `2a9a076`.
+- Installed vhosts are byte-equal to repo truth by construction: the applier
+  installed them from vps main `7ffadfa` (transaction
+  `20261115T090937177771928Z-7ffadfae012a-443634`).
+
+### NV-2 · workflow-dispatch-is-sole-prod-approval — **validated: facts enumerated, compensating control added, second-person review unavailable**
+
+- Write-capable actor set: exactly **`ahaqqu`** (push + admin) — the feared
+  "any write-capable account" is a set of one (the owner).
+- Branch protection/rulesets on `main`: **unavailable on this plan** (GitHub
+  API 403: "Upgrade to GitHub Pro or make this repository public") — the
+  workflow header's plan claim is accurate, and the absence matches the
+  vps repo's documented accepted risk ("that absence is an accepted risk,
+  not permission").
+- The `production` environment exists but is inert: zero protection rules, no
+  branch policy, referenced by no workflow. Required reviewers are the same
+  plan-gated feature, so the environment cannot carry a second-person gate.
+- Compensating control (this PR): `if: github.ref == 'refs/heads/main'` on
+  `deploy-prod` — a dispatch on any other ref may build and pass Gate 2 but
+  can no longer deploy to production.
+- Residual: promotion remains single-person. Documented accepted risk; the
+  binding-gate chain (build stamp → `/healthz` → `--expected-build`) means a
+  promoted artifact is still provably the staging-validated build.
+
+### NV-3 · third-party-actions-pinned-by-mutable-tag — **validated + remediated**
+
+- All 12 `uses:` refs across the three workflows are pinned to full 40-hex
+  commit SHAs (captured 2026-11-15; the tag carried in a trailing comment —
+  `checkout@11d5960…`, `upload-artifact@ea165f8…`, `download-artifact@d3f86a1…`,
+  `rust-cache@d1527c8…`, `rust-toolchain@3900882…`).
+- Repo Actions policy flipped from `sha_pinning_required: false` to **`true`**
+  (`allowed_actions` stays `all`): GitHub now server-side-refuses any
+  unpinned third-party action in this repository.
+- CI gains the `action-pinning` job: fails any future `uses:` ref that is not
+  a full commit SHA (faster feedback than the server-side refusal, and it
+  pins the policy in-repo where it is reviewable).
+
+### NV-4 · epoch-zero-fail-open-fallback — **validated + remediated (both halves)**
+
+- Live host fact (root on the box): `timedatectl` — NTP service **active**,
+  system clock **synchronized**, RTC in UTC. No pre-epoch window exists today.
+- Code half closed by PR #40: the three anchors **abort** on a pre-epoch
+  clock (`util/time.rs` `expect`s, documented against this lead) — a stale-RTC
+  boot now fails the service instead of failing open, converting the
+  lead's lapsed-code consumability demo into a visible outage.
+- Structural half closed by vps PR ahaqqu/vps#47: `After=time-sync.target` +
+  `Wants=time-sync.target` on both AutQ units — the boot window the trace
+  identified ("no time-sync ordering anywhere in either repo") no longer
+  exists. The rehearse-on-staging option is moot: with aborting anchors plus
+  target ordering there is no in-window behavior left to observe.
+
 
 ## Notes
 
