@@ -4,8 +4,8 @@
 //!   transaction (§4.9 item 13, T1: replay rejected).
 //! - PKCE S256 verified against the stored challenge (`plain` can never get
 //!   this far — it is rejected at /authorize).
-//! - Interactive clients receive the **ID token only** (D5): no access
-//!   token, no refresh token; the RP mints its own local session from it.
+//! - The response also carries a fresh **opaque** bearer `access_token` +
+//!   `token_type: "Bearer"` (OIDC Core §3.1.3.3); no refresh token.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -101,19 +101,8 @@ pub async fn grant(
         Ok(outcome) => outcome,
         Err(err) => {
             tracing::error!(error = %err, "token issuance failed");
-            record(
-                &state,
-                AuditEvent {
-                    actor: ACTOR_SYSTEM,
-                    action: "token.issue",
-                    client_id: Some(client.client_id.as_str()),
-                    subject: Some(code.subject.as_str()),
-                    ip: None,
-                    result: RESULT_ERROR,
-                    detail: Some(serde_json::json!({ "reason": "issuance_error" })),
-                },
-            )
-            .await;
+            let detail = serde_json::json!({ "reason": "issuance_error" });
+            record_issue(&state, &code, RESULT_ERROR, detail).await;
             return token_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
@@ -123,29 +112,9 @@ pub async fn grant(
     };
     match outcome {
         IssueOutcome::Issued { id_token, ttl } => {
-            record(
-                &state,
-                AuditEvent {
-                    actor: ACTOR_SYSTEM,
-                    action: "token.issue",
-                    client_id: Some(client.client_id.as_str()),
-                    subject: Some(code.subject.as_str()),
-                    ip: None,
-                    result: RESULT_OK,
-                    detail: Some(serde_json::json!({ "scope": code.scope, "ttl": ttl })),
-                },
-            )
-            .await;
-            (
-                StatusCode::OK,
-                [(header::CACHE_CONTROL, "no-store")],
-                Json(serde_json::json!({
-                    "id_token": id_token,
-                    "expires_in": ttl,
-                    "scope": code.scope,
-                })),
-            )
-                .into_response()
+            let detail = serde_json::json!({ "scope": code.scope, "ttl": ttl });
+            record_issue(&state, &code, RESULT_OK, detail).await;
+            issued_response(id_token, ttl, &code.scope)
         }
         IssueOutcome::Replay => {
             record_replay(&state, &client_id).await;
@@ -155,38 +124,16 @@ pub async fn grant(
         IssueOutcome::IdentityGone => {
             // Purged between /authorize and /token (A10 cascade): an
             // identity lifecycle event is not a replay (audit L2).
-            record(
-                &state,
-                AuditEvent {
-                    actor: ACTOR_SYSTEM,
-                    action: "token.issue",
-                    client_id: Some(client.client_id.as_str()),
-                    subject: Some(code.subject.as_str()),
-                    ip: None,
-                    result: RESULT_DENIED,
-                    detail: Some(serde_json::json!({ "reason": "identity_purged" })),
-                },
-            )
-            .await;
+            let detail = serde_json::json!({ "reason": "identity_purged" });
+            record_issue(&state, &code, RESULT_DENIED, detail).await;
             deny("invalid_grant", "code is no longer valid")
         }
         IssueOutcome::NoSigningKey => {
             // Unreachable post-boot (no reload path; /authorize refuses an
             // empty keyring) — defense-in-depth, our fault not the RP's.
             tracing::error!("keyring empty at /token; refusing issuance");
-            record(
-                &state,
-                AuditEvent {
-                    actor: ACTOR_SYSTEM,
-                    action: "token.issue",
-                    client_id: Some(client.client_id.as_str()),
-                    subject: Some(code.subject.as_str()),
-                    ip: None,
-                    result: RESULT_ERROR,
-                    detail: Some(serde_json::json!({ "reason": "keyring_empty" })),
-                },
-            )
-            .await;
+            let detail = serde_json::json!({ "reason": "keyring_empty" });
+            record_issue(&state, &code, RESULT_ERROR, detail).await;
             token_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
@@ -297,4 +244,48 @@ async fn record_replay(state: &Arc<AppState>, client_id: &str) {
         },
     )
     .await;
+}
+
+/// One `token.issue` audit row for an outcome that carries the code's
+/// subject (append-only, §4.8) — shared so the action and its shape never
+/// drift between arms. Never includes the token values themselves.
+async fn record_issue(
+    state: &AppState,
+    code: &store::codes::AuthCode,
+    result: &'static str,
+    detail: serde_json::Value,
+) {
+    record(
+        state,
+        AuditEvent {
+            actor: ACTOR_SYSTEM,
+            action: "token.issue",
+            client_id: Some(&code.client_id),
+            subject: Some(&code.subject),
+            ip: None,
+            result,
+            detail: Some(detail),
+        },
+    )
+    .await;
+}
+
+/// The conformant token response body (OIDC Core §3.1.3.3). The bearer
+/// `access_token` is fresh opaque random bytes, reserved for the future
+/// userinfo/API surface — no resource endpoint consumes it yet, so it must
+/// not claim to be a verifiable JWT.
+fn issued_response(id_token: String, ttl: u64, scope: &str) -> Response {
+    let body = serde_json::json!({
+        "access_token": crate::util::b64url_encode(&crate::util::random_bytes(32)),
+        "token_type": "Bearer",
+        "id_token": id_token,
+        "expires_in": ttl,
+        "scope": scope,
+    });
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(body),
+    )
+        .into_response()
 }
