@@ -120,8 +120,22 @@ async fn full_code_flow_issues_verifiable_id_token() {
     let (status, json) = exchange_code(&app, &code, RP_VERIFIER).await;
     assert_eq!(status, StatusCode::OK, "token exchange: {json}");
     let id_token = json["id_token"].as_str().expect("id_token present");
+    // OIDC Core §3.1.3.3: the response carries a fresh opaque bearer
+    // access_token beside the ID token, so standard RPs can complete the flow.
+    let access_token = json["access_token"].as_str().expect("access_token present");
+    assert!(!access_token.is_empty(), "access_token non-empty: {json}");
+    assert_eq!(
+        json["token_type"].as_str(),
+        Some("Bearer"),
+        "token_type: {json}"
+    );
     // RFC 6749 §5.1: `expires_in` is a lifetime in seconds, not a timestamp.
     assert_eq!(json["expires_in"].as_u64(), Some(300), "expires_in: {json}");
+    assert_eq!(
+        json["scope"].as_str(),
+        Some("openid email profile"),
+        "scope: {json}"
+    );
 
     // Verify against the PUBLISHED JWKS (the RP's verification path).
     let jwks = app
@@ -177,6 +191,67 @@ async fn full_code_flow_issues_verifiable_id_token() {
     assert!(rows
         .iter()
         .any(|r| r.action == "token.issue" && r.result == "ok"));
+
+    mock.shutdown().await;
+}
+
+/// §3.1.3.3 conformance across two independent flows: every token response
+/// carries an opaque bearer `access_token` minted fresh per issuance (never
+/// repeated between flows), `token_type: "Bearer"`, and the unchanged
+/// `expires_in`/`scope` semantics.
+#[tokio::test]
+async fn full_code_flow_access_token_is_fresh_bearer_per_flow() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+
+    let challenge = challenge_for(RP_VERIFIER);
+    let mut first_access_token: Option<String> = None;
+    for round in 0..2u8 {
+        let jar = login_via_google(&app, &mock, "/").await;
+        let authorize = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(authorize_url(
+                        &challenge,
+                        &format!("rp-state-{round:017}"),
+                        &format!("test-nonce-{round:012}"),
+                        RP_REDIRECT,
+                    ))
+                    .header(header::COOKIE, cookie_header(&jar))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(authorize.status(), StatusCode::SEE_OTHER);
+        let redirect = authorize
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let code = query_param(&redirect, "code").expect("code in redirect");
+
+        let (status, json) = exchange_code(&app, &code, RP_VERIFIER).await;
+        assert_eq!(status, StatusCode::OK, "token exchange: {json}");
+        let access_token = json["access_token"].as_str().expect("access_token present");
+        assert!(!access_token.is_empty(), "access_token non-empty: {json}");
+        assert_eq!(json["token_type"].as_str(), Some("Bearer"));
+        assert_eq!(json["expires_in"].as_u64(), Some(300), "expires_in: {json}");
+        assert_eq!(json["scope"].as_str(), Some("openid email profile"));
+        if let Some(previous) = &first_access_token {
+            assert_ne!(
+                access_token, previous,
+                "each flow mints a fresh access_token"
+            );
+        }
+        first_access_token = Some(access_token.to_owned());
+    }
 
     mock.shutdown().await;
 }
