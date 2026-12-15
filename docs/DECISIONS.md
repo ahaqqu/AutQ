@@ -5,11 +5,13 @@ docs and code comments, with no registry — an audit could not answer "what
 is D8?" without grepping. This file is that registry (audit 2026-11-15,
 St8). Each entry states the decision and where it binds; the citing site is
 the normative text, this file is the index. New deltas append here; entries
-are never rewritten.
+are never rewritten — the one exception is a dated in-place revision when a
+later PR changes what a decision holds, cited in the row itself (D5, rev.
+2026-11-29, #49/#50).
 
 | ID | Decision | Where it binds |
 |----|----------|----------------|
-| D5 | No `/userinfo` in v1: interactive clients receive the ID token and nothing else — no access token, no refresh token, hence no `at_hash` | `src/routes/discovery.rs:3`, `src/oidc/token.rs:3`, `src/routes/token_authcode.rs:7`, `README.md` (OIDC surface), `src/bin/autq-smoke.rs:133` |
+| D5 | rev. 2026-11-29 (#49/#50): no `/userinfo`, no refresh token in v1; the authorization-code token response (OIDC Core §3.1.3.3, RFC 6749 §5.1) returns the ID token beside an opaque bearer `access_token` (`token_type: "Bearer"`, `expires_in` = 300 = the ID-token TTL, `scope` echoes the grant) — 32 random bytes, base64url, minted per issuance, never stored or logged, not a JWT; nothing verifies or consumes it in v1, it is reserved for the future userinfo/API surface; no `at_hash` is emitted (OPTIONAL for the code flow per OIDC Core §3.1.3.6) | `src/routes/discovery.rs:3`, `src/oidc/token.rs:3`, `src/routes/token_authcode.rs:7`, `README.md` (OIDC surface), `src/bin/autq-smoke.rs:216` |
 | D6 | `nonce` required at `/authorize` and echoed into the ID token | `src/routes/authorize.rs:86`, `src/oidc/token.rs` (claims) |
 | D8 | Staging and production never share key material, the `oidc_keys` table, the database, the admin token, or the Google client | `docs/STAGING.md`, `docs/DEPLOY.md:113`, `docs/RUNBOOK-key-rotation.md` |
 | D10 | Production/staging session cookies use the `__Host-` prefix (browser-enforced host-only + Secure + Path=/) | `src/config.rs` (cookie defaults), EA §4.5 |

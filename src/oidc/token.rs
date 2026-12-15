@@ -1,6 +1,7 @@
 //! ID token issuance (§4.4): RS256, 5-minute TTL, `nonce` echo (D6),
-//! identity claims only — no access token is issued to interactive clients
-//! (D5), so no `at_hash` is needed.
+//! identity claims only. The opaque access token returned to interactive
+//! clients (D5, #50) is minted in `routes::token_authcode`, not here; no
+//! `at_hash` is emitted (OPTIONAL for the code flow).
 
 use crate::error::AppResult;
 use crate::oidc::keys::SigningKey;
