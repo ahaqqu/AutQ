@@ -192,6 +192,11 @@ accepted as first-party) than to a public multi-tenant IdP.
 - **Access tokens** (client_credentials, service clients): RS256 JWT, `aud=<target-service>`
   (e.g. `aud=rumaq-api`), `sub=<service_id>`, `scope` claims, TTL ≤ 15 min. The caller
   caches until near-expiry; a nightly pipeline fetches one token per publish run.
+  Authorization-code RPs receive a different bearer `access_token` in the token response
+  (D5, #50): opaque — 32 random bytes, base64url, minted per issuance, never stored or
+  logged, not a JWT — with `token_type: "Bearer"` and `expires_in` = the ID-token TTL
+  (300); nothing verifies or consumes it in v1, it is reserved for the future
+  userinfo/API surface.
 - **JWKS**: `kid` on every key; the JWKS document serves current + overlapping keys.
 - **Rotation runbook** (operational, not automated — as AutQ#1 decided): generate new key
   (new `kid`), deploy both keys → wait ≥ max token TTL + JWKS cache TTL → remove old key.

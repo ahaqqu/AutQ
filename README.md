@@ -92,7 +92,7 @@ and migrated automatically on first boot.
 | `GET /.well-known/openid-configuration` | Discovery; RS256, S256 PKCE, RFC 9207 `iss`; no `userinfo_endpoint` in v1 (Rev 2 D5) |
 | `GET /.well-known/jwks.json` | Public signing keys with `kid` (RFC 7638 thumbprint) |
 | `GET /authorize` | Authorization code; PKCE S256 **required** (`plain` rejected), `nonce` + `state` required, exact redirect match |
-| `POST /token` | `authorization_code` grant; transactional single-use codes; **ID token only** (5 min TTL, `nonce` echo) — no access token for interactive clients (D5) |
+| `POST /token` | `authorization_code` grant; transactional single-use codes; ID token (5 min TTL, `nonce` echo) + opaque bearer `access_token` (`token_type: "Bearer"`, `expires_in: 300`, `scope` echo) — no refresh token, no `at_hash` (D5, rev. 2026-11-29) |
 
 Client registration (first-party RPs + service clients) goes through A4's
 sealed admin path: `POST /internal/admin/clients` on the loopback interface
