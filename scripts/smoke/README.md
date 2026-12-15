@@ -15,7 +15,20 @@ Two layers, both green before any production promotion (§8 hard gate;
    This script **is** the relying party: it spins a local callback
    listener, drives a headless browser, and verifies the ID token offline
    against the published JWKS (signature, iss/aud/nonce echo, TTL,
-   tamper-rejection).
+   tamper-rejection). The token endpoint response itself is asserted field
+   by field (#52 — the 2026-11-14 run passed 17/17 against a response no
+   standards-compliant RP could consume): `token.status_200`,
+   `token.access_token_present` (non-empty string),
+   `token.token_type_bearer` (`Bearer`, case-insensitive),
+   `token.expires_in_positive` (finite number > 0), `token.scope_string`
+   (string). Those checks live in the dependency-free pure module
+   `token-response.mjs`, proven browser-free by
+   `token-response.test.mjs` — it imports only the module and Node
+   builtins, so it runs without `node_modules`:
+
+   ```sh
+   node --test
+   ```
 
 ## One-time setup
 

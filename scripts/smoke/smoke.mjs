@@ -29,6 +29,7 @@ import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright";
+import { tokenResponseChecks } from "./token-response.mjs";
 
 const args = process.argv.slice(2);
 const flag = (name, fallback) => {
@@ -243,7 +244,10 @@ const tokenResponse = await fetch(discovery.token_endpoint, {
   }),
 });
 const token = await tokenResponse.json();
-check("token.exchange", tokenResponse.status === 200 && typeof token.id_token === "string", `status=${tokenResponse.status}`);
+// #52: the 2026-11-14 run passed 17/17 against a response no standards-
+// compliant RP could consume because this was one compound check. Each
+// property of the token shape now fails by name (see token-response.mjs).
+for (const c of tokenResponseChecks(token, tokenResponse.status)) check(c.name, c.ok, c.detail);
 
 // 5. Verify the ID token against the published JWKS — fully offline.
 const jwks = await fetch(`${BASE_URL}/.well-known/jwks.json`).then((r) => r.json());
