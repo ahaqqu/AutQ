@@ -1,8 +1,8 @@
 //! `GET /.well-known/openid-configuration` (§4.3): OIDC discovery.
 //!
-//! The v1 profile: no `userinfo_endpoint` (D5 — interactive clients receive
-//! an ID token and nothing else), no refresh tokens, S256 PKCE, RS256,
-//! RFC 9207 `iss` support advertised.
+//! The v1 profile: no `userinfo_endpoint` (D5 — the token response carries
+//! the ID token beside an opaque access token, #50), no refresh tokens,
+//! S256 PKCE, RS256, RFC 9207 `iss` support advertised.
 
 use std::sync::Arc;
 
