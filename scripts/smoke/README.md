@@ -18,10 +18,14 @@ Two layers, both green before any production promotion (§8 hard gate;
    tamper-rejection). The token endpoint response itself is asserted field
    by field (#52 — the 2026-11-14 run passed 17/17 against a response no
    standards-compliant RP could consume): `token.status_200`,
-   `token.access_token_present` (non-empty string),
+   `token.id_token_present` (non-empty string — REQUIRED for the code flow,
+   OIDC Core §3.1.3.3), `token.access_token_present` (non-empty string),
    `token.token_type_bearer` (`Bearer`, case-insensitive),
    `token.expires_in_positive` (finite number > 0), `token.scope_string`
-   (string). Those checks live in the dependency-free pure module
+   (string). The layer's tally is path-dependent: 22 checks when the login
+   page renders (`autq.login_page_rendered` + `autq.login_flow_progressed`),
+   21 when a live SSO session fast-paths past it (`autq.sso_fast_path`).
+   Those checks live in the dependency-free pure module
    `token-response.mjs`, proven browser-free by
    `token-response.test.mjs` — it imports only the module and Node
    builtins, so it runs without `node_modules`:

@@ -16,12 +16,18 @@ const nonEmptyString = (v) => typeof v === "string" && v.length > 0;
 // never token values.
 export const tokenResponseChecks = (token, status) => {
   const t = token ?? {};
+  const idOK = nonEmptyString(t.id_token);
   const accessOK = nonEmptyString(t.access_token);
   const bearer = typeof t.token_type === "string" && t.token_type.toLowerCase() === "bearer";
   const expiresInOK = typeof t.expires_in === "number" && Number.isFinite(t.expires_in) && t.expires_in > 0;
   const scopeOK = typeof t.scope === "string";
   return [
     { name: "token.status_200", ok: status === 200, detail: `status=${status}` },
+    {
+      name: "token.id_token_present",
+      ok: idOK,
+      detail: idOK ? "non-empty string" : `absent or not a non-empty string (type=${typeof t.id_token})`,
+    },
     {
       name: "token.access_token_present",
       ok: accessOK,
@@ -30,7 +36,8 @@ export const tokenResponseChecks = (token, status) => {
     {
       name: "token.token_type_bearer",
       ok: bearer,
-      detail: `token_type=${typeof t.token_type === "string" ? t.token_type : "absent"}`,
+      // Response metadata, not a secret — but bound the echo anyway.
+      detail: `token_type=${typeof t.token_type === "string" ? t.token_type.slice(0, 32) : "absent"}`,
     },
     {
       name: "token.expires_in_positive",

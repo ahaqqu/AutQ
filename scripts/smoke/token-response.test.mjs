@@ -16,7 +16,7 @@ const CONFORMANT = {
 
 test("a conformant token response passes every check", () => {
   const checks = tokenResponseChecks(CONFORMANT, 200);
-  assert.equal(checks.length, 5);
+  assert.equal(checks.length, 6);
   for (const c of checks) assert.equal(c.ok, true, `${c.name} must pass (${c.detail})`);
 });
 
@@ -33,8 +33,36 @@ test("the pre-#50 shape fails, and the failure names access_token", () => {
   assert.ok(failed.includes("token.token_type_bearer"), "no token_type must fail token_type_bearer");
   assert.deepEqual(
     checks.filter((c) => c.ok).map((c) => c.name),
-    ["token.status_200", "token.expires_in_positive", "token.scope_string"],
+    ["token.status_200", "token.id_token_present", "token.expires_in_positive", "token.scope_string"],
   );
+});
+
+test("a missing, non-string, or empty id_token fails only id_token_present", () => {
+  // undefined-with-key exercises an explicit null/absent value; the destructured
+  // copy exercises the key being missing entirely.
+  const withoutKey = { ...CONFORMANT };
+  delete withoutKey.id_token;
+  for (const [label, body] of [
+    ["missing key", withoutKey],
+    ["null", { ...CONFORMANT, id_token: null }],
+    ["number", { ...CONFORMANT, id_token: 42 }],
+    ["empty string", { ...CONFORMANT, id_token: "" }],
+  ]) {
+    const checks = tokenResponseChecks(body, 200);
+    const failed = checks.filter((c) => !c.ok).map((c) => c.name);
+    assert.deepEqual(failed, ["token.id_token_present"], `id_token ${label} must fail only id_token_present`);
+  }
+});
+
+test("a non-200 status fails only token.status_200", () => {
+  const checks = tokenResponseChecks(CONFORMANT, 400);
+  const failed = checks.filter((c) => !c.ok).map((c) => c.name);
+  assert.deepEqual(failed, ["token.status_200"]);
+});
+
+test("a null token body yields six checks without throwing", () => {
+  const checks = tokenResponseChecks(undefined, 200);
+  assert.equal(checks.length, 6);
 });
 
 test("token_type is matched case-insensitively", () => {

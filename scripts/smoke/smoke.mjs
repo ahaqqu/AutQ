@@ -102,6 +102,18 @@ const callbackPromise = new Promise((resolve, reject) => {
   });
 });
 
+// The single exit path: close the callback listener, print the tally, exit
+// non-zero when anything failed. Used by the normal ending AND by the
+// id_token guard, which must skip the JWKS leg but still end legibly.
+const finish = () => {
+  server.close();
+  let failed = 0;
+  for (const c of checks) if (!c.ok) failed += 1;
+  console.log("---");
+  console.log(`${checks.length} checks, ${failed} failed`);
+  process.exit(failed === 0 ? 0 : 1);
+};
+
 // 1. Discovery (the RP configures itself from it — no hardcoded endpoints).
 const discovery = await fetch(`${BASE_URL}/.well-known/openid-configuration`).then((r) => r.json());
 check("discovery.issuer", discovery.issuer === BASE_URL, `issuer=${discovery.issuer}`);
@@ -247,7 +259,19 @@ const token = await tokenResponse.json();
 // #52: the 2026-11-14 run passed 17/17 against a response no standards-
 // compliant RP could consume because this was one compound check. Each
 // property of the token shape now fails by name (see token-response.mjs).
-for (const c of tokenResponseChecks(token, tokenResponse.status)) check(c.name, c.ok, c.detail);
+const shapeChecks = tokenResponseChecks(token, tokenResponse.status);
+for (const c of shapeChecks) check(c.name, c.ok, c.detail);
+
+// #54: check() records and continues — a response without a usable id_token
+// would otherwise crash the JWKS leg below at token.id_token.split(".") with
+// an uncaught TypeError (no tally, no clean teardown). The ID-token/JWKS
+// checks cannot run without an ID token, so end the run here, legibly.
+if (!shapeChecks.some((c) => c.name === "token.id_token_present" && c.ok)) {
+  console.error(
+    "skip: ID-token/JWKS verification not run — the token response carried no usable id_token (token.id_token_present FAIL)",
+  );
+  finish();
+}
 
 // 5. Verify the ID token against the published JWKS — fully offline.
 const jwks = await fetch(`${BASE_URL}/.well-known/jwks.json`).then((r) => r.json());
@@ -284,9 +308,4 @@ check(
   `sub/email present`,
 );
 
-server.close();
-let failed = 0;
-for (const c of checks) if (!c.ok) failed += 1;
-console.log("---");
-console.log(`${checks.length} checks, ${failed} failed`);
-process.exit(failed === 0 ? 0 : 1);
+finish();
