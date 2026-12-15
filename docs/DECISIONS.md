@@ -5,7 +5,9 @@ docs and code comments, with no registry — an audit could not answer "what
 is D8?" without grepping. This file is that registry (audit 2026-11-15,
 St8). Each entry states the decision and where it binds; the citing site is
 the normative text, this file is the index. New deltas append here; entries
-are never rewritten.
+are never rewritten — the one exception is a dated in-place revision when a
+later PR changes what a decision holds, cited in the row itself (D5, rev.
+2026-11-29, #49/#50).
 
 | ID | Decision | Where it binds |
 |----|----------|----------------|
