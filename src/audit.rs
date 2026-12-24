@@ -5,7 +5,7 @@
 //! records correlate subjects without storing raw identifiers. Rows are only
 //! ever inserted — retention ≥ 1 year (§4.12).
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
 use sha2::Sha256;
 
