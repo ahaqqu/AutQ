@@ -3,6 +3,10 @@
 # grouped minor/patch PR per ecosystem and one PR per major. Patch/minor PRs
 # are auto-merged by .github/workflows/dependabot-auto-merge.yml once the
 # required CI checks pass; major PRs wait for review.
+#
+# scripts/smoke (the owner-run Gate 3 Playwright harness) has an npm manifest
+# but no CI lane; it stays out of version updates. Security updates remain
+# enabled repo-wide.
 version: 2
 updates:
   # Rust crate at the repo root (Cargo.toml / Cargo.lock).
