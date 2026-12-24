@@ -1,0 +1,44 @@
+# Dependabot — version updates. Alerts and security updates are repository
+# settings (enabled by the owner); this file schedules version-update PRs, one
+# grouped minor/patch PR per ecosystem and one PR per major. Patch/minor PRs
+# are auto-merged by .github/workflows/dependabot-auto-merge.yml once the
+# required CI checks pass; major PRs wait for review.
+#
+# scripts/smoke (the owner-run Gate 3 Playwright harness) has an npm manifest
+# but no CI lane; it stays out of version updates. Security updates remain
+# enabled repo-wide.
+version: 2
+updates:
+  # Rust crate at the repo root (Cargo.toml / Cargo.lock).
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+      timezone: Asia/Jakarta
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      cargo-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  # Actions are pinned to full commit SHAs (ci.yml action-pinning gate), so a
+  # bump is normally routine; minor/patch updates group and auto-merge, majors
+  # wait for review.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+      timezone: Asia/Jakarta
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
