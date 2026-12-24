@@ -104,7 +104,7 @@ impl SigningKey {
 #[allow(clippy::expect_used)] // system randomness is a hard dependency of keygen
 pub fn generate_pkcs8_pem(bits: usize) -> AppResult<String> {
     use rsa::pkcs8::EncodePrivateKey;
-    let mut rng = sysrng::SysRng;
+    let mut rng = getrandom::SysRng;
     let private = rsa::PrivateKey::new(&mut rng, bits)
         .map_err(|err| AppError::Config(format!("keygen failed: {err}")))?;
     private

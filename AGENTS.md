@@ -45,7 +45,7 @@ Appendix B); each implementation PR closes the T-ticket it supersedes.
    db (sqlx), crypto/JWT (jsonwebtoken, sha2, hmac, rsa), OIDC client
    (openidconnect), sessions (tower-sessions*), observability (tracing*),
    rate limiting (governor), config (clap/serde), encoding (base64,
-   getrandom/`sysrng`), http client (reqwest), errors (thiserror),
+   getrandom), http client (reqwest), errors (thiserror),
    time (`time`, `serde_json`). Adding a new direct dep needs a sentence of
    justification in the PR.
 
