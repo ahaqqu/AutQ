@@ -16,7 +16,7 @@ impl Lang {
     pub fn parse(value: &str) -> Option<Lang> {
         match value.to_ascii_lowercase().as_str() {
             "en" | "english" => Some(Lang::En),
-            "id" | "id-ID" | "bahasa" | "indonesian" => Some(Lang::Id),
+            "id" | "id-id" | "bahasa" | "indonesian" => Some(Lang::Id),
             _ => None,
         }
     }
@@ -76,4 +76,15 @@ pub struct Strings {
     pub home_sign_out: &'static str,
     pub switch_language: &'static str,
     pub footer_note: &'static str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Lang;
+
+    #[test]
+    fn parse_accepts_case_insensitive_indonesian_tags() {
+        assert_eq!(Lang::parse("id"), Some(Lang::Id));
+        assert_eq!(Lang::parse("id-ID"), Some(Lang::Id));
+    }
 }
