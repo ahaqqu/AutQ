@@ -95,3 +95,13 @@ fn subject_tag_is_stable_and_key_dependent() {
     assert_ne!(a, d);
     assert_eq!(a.len(), 16);
 }
+
+#[test]
+fn subject_tag_matches_hmac_sha256_known_answer() {
+    // First 16 hex chars of HMAC-SHA256(key = [0x07; 32], message = "subject-1"),
+    // computed independently with Python's hmac/hashlib.
+    assert_eq!(
+        autq::audit::subject_tag(&[7u8; 32], "subject-1"),
+        "bda8e9eae6fd65d1"
+    );
+}
