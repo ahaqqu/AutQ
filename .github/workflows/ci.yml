@@ -68,3 +68,5 @@ jobs:
             exit 1
           fi
           echo "all action refs are commit-SHA-pinned"
+      - name: Test Dependabot classifier fixtures
+        run: bash .github/scripts/classify-dependabot-updates.test.sh
