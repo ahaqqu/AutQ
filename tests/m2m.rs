@@ -37,7 +37,7 @@ fn new_client_keys() -> ClientKeys {
         .unwrap()
         .to_string();
     let encoding = EncodingKey::from_ec_pem(private_pem.as_bytes()).unwrap();
-    let point = signing.verifying_key().to_encoded_point(false);
+    let point = signing.verifying_key().to_sec1_point(false);
     let public_jwk = serde_json::json!({
         "kty": "EC",
         "crv": "P-256",
