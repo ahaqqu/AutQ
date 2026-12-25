@@ -4,7 +4,8 @@
   "type": "module",
   "description": "Playwright-based full login-flow smoke test against staging (A8)",
   "scripts": {
-    "smoke": "node smoke.mjs"
+    "smoke": "node smoke.mjs",
+    "test": "node --test"
   },
   "devDependencies": {
     "playwright": "^1"

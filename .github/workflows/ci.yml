@@ -21,6 +21,27 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
+      # scripts/smoke (Gate 3 harness): lockfile install + dependency-free
+      # Node checks. No Playwright browser install and no Google login here.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Install smoke JS dependencies
+        working-directory: scripts/smoke
+        run: npm ci
+
+      - name: Check smoke JS syntax
+        working-directory: scripts/smoke
+        run: |
+          node --check smoke.mjs
+          node --check token-response.mjs
+          node --check token-response.test.mjs
+
+      - name: Smoke JS tests (dependency-free)
+        working-directory: scripts/smoke
+        run: npm test
+
       - name: Format
         run: cargo fmt --all --check
 

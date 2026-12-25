@@ -4,8 +4,9 @@
 # are auto-merged by .github/workflows/dependabot-auto-merge.yml once the
 # required CI checks pass; major PRs wait for review.
 #
-# scripts/smoke (the owner-run Gate 3 Playwright harness) has an npm manifest
-# but no CI lane; it stays out of version updates. Security updates remain
+# scripts/smoke (the Gate 3 Playwright harness) has an npm manifest tracked by
+# Dependabot; CI installs its lockfile and runs the dependency-free JS layer,
+# while Playwright browsers stay install-on-demand. Security updates remain
 # enabled repo-wide.
 version: 2
 updates:
@@ -40,5 +41,23 @@ updates:
       prefix: "ci(deps)"
     groups:
       actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  # scripts/smoke's npm manifest (Gate 3 Playwright harness). The required CI
+  # test job runs npm ci + the dependency-free node --test layer; no browser
+  # binaries are installed.
+  - package-ecosystem: npm
+    directory: "/scripts/smoke"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+      timezone: Asia/Jakarta
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      smoke-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
