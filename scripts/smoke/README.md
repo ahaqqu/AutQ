@@ -34,6 +34,13 @@ Two layers, both green before any production promotion (§8 hard gate;
    node --test
    ```
 
+   CI covers this dependency-free layer in the required `test` job: `npm ci`
+   from the lockfile, `node --check` on `smoke.mjs`, `token-response.mjs`, and
+   `token-response.test.mjs`, then `npm test` (`node --test`). The attended
+   Google login flow above — Playwright browser binaries, the staging Google
+   account, and the `SMOKE_HEADED=1` profile re-warm — remains manual and out
+   of CI.
+
 ## One-time setup
 
 ```sh
