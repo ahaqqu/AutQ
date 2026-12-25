@@ -144,7 +144,7 @@ async fn discovery(State(state): State<Arc<MockState>>) -> Json<serde_json::Valu
 }
 
 async fn jwks(State(state): State<Arc<MockState>>) -> Json<serde_json::Value> {
-    let point = state.verifying_point.to_encoded_point(false);
+    let point = state.verifying_point.to_sec1_point(false);
     let x = &point.as_bytes()[1..33];
     let y = &point.as_bytes()[33..65];
     Json(json!({
