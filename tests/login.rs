@@ -207,6 +207,45 @@ async fn login_page_carries_select_account_prompt_to_google() {
     assert!(!body.contains("prompt=select_account"), "{body}");
 }
 
+/// A percent-encoded `lang` key decodes to `lang` at the extractor; the
+/// toggle must replace it, not append a second one (which `Query` rejects
+/// with 400 — a page whose own language switch is a dead link).
+#[tokio::test]
+async fn language_toggle_replaces_a_percent_encoded_lang_key() {
+    support::tracing_init();
+    let state = test_state_with_google(String::new()).await;
+    let app = support::test_router(state);
+
+    let page = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/login?la%6Eg=id&notice=csrf")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let body = body_string(page.into_body()).await;
+    assert!(
+        body.contains("href=\"/login?notice=csrf&amp;lang=en\""),
+        "toggle must swap the encoded key, not duplicate it: {body}"
+    );
+
+    // The link the page hands out must actually work.
+    let followed = app
+        .oneshot(
+            Request::builder()
+                .uri("/login?notice=csrf&lang=en")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(followed.status(), StatusCode::OK);
+}
+
 /// `prompt=select_account` on `/login/google` must reach the upstream
 /// authorization URL as the OIDC `prompt` request parameter.
 #[tokio::test]

@@ -70,14 +70,17 @@ pub fn current_path(uri: &axum::http::Uri) -> &str {
 /// other language, preserving the path and every other pair verbatim. The
 /// language toggle therefore never leaves the page the user is on — a
 /// `continue`/`prompt`/`notice` context survives the switch (query values
-/// stay as received; our own `lang` pair is appended last).
+/// stay as received; our own `lang` pair is appended last). An encoded
+/// `lang` key (`la%6Eg`) counts as ours too: keeping it would hand the
+/// next request a duplicate field, which `Query` rejects with 400.
 pub fn lang_switch_url(current: &str, target_code: &str) -> String {
     let (path, query) = current.split_once('?').unwrap_or((current, ""));
     let mut out = String::with_capacity(current.len() + 12);
     out.push_str(path);
     let mut first = true;
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        if pair.split('=').next() == Some("lang") {
+        let key = pair.split('=').next().unwrap_or(pair);
+        if key == "lang" || decode_key(key).as_deref() == Some("lang") {
             continue;
         }
         out.push(if first { '?' } else { '&' });
@@ -88,6 +91,27 @@ pub fn lang_switch_url(current: &str, target_code: &str) -> String {
     out.push_str("lang=");
     out.push_str(target_code);
     out
+}
+
+/// Percent-decode a query key well enough to recognise our own parameter:
+/// valid `%XX` escapes are decoded the way `Query` decodes them; anything
+/// malformed yields `None` (left alone — such a key never reaches a
+/// rendered page, the extractor rejects the request first).
+fn decode_key(key: &str) -> Option<String> {
+    let bytes = key.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Full HTML document shell. `current` is the request's path + query, used to
@@ -154,6 +178,25 @@ mod tests {
         assert_eq!(
             lang_switch_url("/?lang=en&notice=csrf", "id"),
             "/?notice=csrf&lang=id"
+        );
+    }
+
+    #[test]
+    fn lang_switch_replaces_a_percent_encoded_lang_key() {
+        // `la%6Eg` decodes to `lang` at the extractor, so keeping it would
+        // make the follow-up request fail as a duplicate field (400).
+        assert_eq!(
+            lang_switch_url("/login?la%6Eg=id&notice=csrf", "en"),
+            "/login?notice=csrf&lang=en"
+        );
+        assert_eq!(
+            lang_switch_url("/login?%6C%61%6E%67=id", "en"),
+            "/login?lang=en"
+        );
+        // A malformed escape is not ours — kept verbatim.
+        assert_eq!(
+            lang_switch_url("/login?la%ZZ=id", "en"),
+            "/login?la%ZZ=id&lang=en"
         );
     }
 
