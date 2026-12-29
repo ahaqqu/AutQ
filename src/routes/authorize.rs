@@ -25,7 +25,7 @@ use tower_sessions::Session;
 
 use crate::audit::{record, AuditEvent, ACTOR_SYSTEM, RESULT_OK};
 use crate::oidc::pkce;
-use crate::routes::home;
+use crate::routes::{home, login};
 use crate::state::AppState;
 use crate::store;
 use crate::util::percent_encode_component;
@@ -123,16 +123,14 @@ pub async fn authorize(
     // Checked after full request validation so a bypass only fires for
     // otherwise-valid flows (the post-callback re-entry must be able to
     // complete, or the redirect would be wasted).
-    let select_account = match params.get("prompt").map(String::as_str) {
-        Some("select_account") => true,
-        Some(_) => {
-            return protocol_error(
-                "invalid_request",
-                "unsupported prompt value; only select_account is supported",
-            );
-        }
-        None => false,
-    };
+    let prompt = params.get("prompt").map(String::as_str);
+    if prompt.is_some_and(|value| !login::is_select_account(Some(value))) {
+        return protocol_error(
+            "invalid_request",
+            "unsupported prompt value; only select_account is supported",
+        );
+    }
+    let select_account = login::is_select_account(prompt);
 
     // Authentication gate: unauthenticated → /login with the request as the
     // continue target (the flow re-enters here after sign-in). With
@@ -277,9 +275,9 @@ fn login_continue_target(params: &HashMap<String, String>, select_account: bool)
     };
     let encoded = percent_encode_component(&continue_path);
     let prompt_extra = if select_account {
-        "&prompt=select_account"
+        format!("&prompt={}", login::SELECT_ACCOUNT)
     } else {
-        ""
+        String::new()
     };
     format!("/login?continue={encoded}{prompt_extra}")
 }

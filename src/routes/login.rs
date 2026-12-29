@@ -49,6 +49,32 @@ pub fn login_url(lang: Lang, extra: &str) -> String {
     format!("/login?lang={}{}", lang.code(), extra)
 }
 
+/// The one upstream prompt AutQ honours (§4.2): Google's account chooser,
+/// which is what makes account switching possible.
+pub const SELECT_ACCOUNT: &str = "select_account";
+
+/// Does `prompt` ask for the account chooser? The only prompt value any
+/// route acts on: `/authorize` rejects the rest with `invalid_request`, and
+/// the UX pages (`/login`, `/login/google`) ignore them.
+pub fn is_select_account(prompt: Option<&str>) -> bool {
+    prompt == Some(SELECT_ACCOUNT)
+}
+
+/// `/login/google?…` start link for an already-validated landing path (see
+/// [`safe_continue`]), optionally reaching Google's account chooser.
+pub fn google_start_url(lang: Lang, continue_to: &str, select_account: bool) -> String {
+    let mut url = format!(
+        "/login/google?lang={}&continue={}",
+        lang.code(),
+        crate::util::percent_encode_component(continue_to)
+    );
+    if select_account {
+        url.push_str("&prompt=");
+        url.push_str(SELECT_ACCOUNT);
+    }
+    url
+}
+
 pub fn login_redirect(lang: Lang, extra: &str) -> Redirect {
     Redirect::to(login_url(lang, extra).as_str())
 }
@@ -77,16 +103,10 @@ pub async fn login_page(
         .unwrap_or_default();
 
     let continue_to = safe_continue(query.continue_to.as_deref());
-    let prompt_suffix = if query.prompt.as_deref() == Some("select_account") {
-        "&prompt=select_account"
-    } else {
-        ""
-    };
-    let start_url = format!(
-        "/login/google?lang={}&continue={}{}",
-        lang.code(),
-        crate::util::percent_encode_component(&continue_to),
-        prompt_suffix
+    let start_url = google_start_url(
+        lang,
+        &continue_to,
+        is_select_account(query.prompt.as_deref()),
     );
     let body = format!(
         "<h1>{title}</h1>\n<p>{subtitle}</p>\n{notice}\n\

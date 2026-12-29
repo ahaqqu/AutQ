@@ -89,11 +89,7 @@ pub async fn home(
             // account chooser and land back on home. The AutQ session is only
             // replaced after Google succeeds (callback session rotation); a
             // cancelled chooser leaves this session untouched.
-            let switch_url = format!(
-                "/login/google?lang={}&continue={}&prompt=select_account",
-                lang.code(),
-                crate::util::percent_encode_component("/")
-            );
+            let switch_url = login::google_start_url(lang, "/", true);
             let body = format!(
                 "<h1>{title}</h1>\n<p>{intro}</p>\n\
                  <p>{as_label} <strong>{email}</strong></p>\n\

@@ -102,7 +102,7 @@ pub async fn start(
     // already signed-in browser can pick a different upstream identity. The
     // state/nonce/PKCE round-trip is unchanged — the prompt only shapes the
     // upstream UI.
-    let request = if query.prompt.as_deref() == Some("select_account") {
+    let request = if login::is_select_account(query.prompt.as_deref()) {
         request.add_prompt(CoreAuthPrompt::SelectAccount)
     } else {
         request
