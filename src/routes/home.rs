@@ -85,11 +85,13 @@ pub async fn home(
                 return Redirect::to(login::login_url(lang, "").as_str()).into_response();
             };
             let email = user.email;
+            let current = pages::current_path(&uri);
             // Account switching (§4.2): start the Google round-trip with the
-            // account chooser and land back on home. The AutQ session is only
-            // replaced after Google succeeds (callback session rotation); a
-            // cancelled chooser leaves this session untouched.
-            let switch_url = login::google_start_url(lang, "/", true);
+            // account chooser and land back on this very page (path + query,
+            // so an explicit `?lang=` survives the switch). The AutQ session
+            // is only replaced after Google succeeds (callback session
+            // rotation); a cancelled chooser leaves this session untouched.
+            let switch_url = login::google_start_url(lang, current, true);
             let body = format!(
                 "<h1>{title}</h1>\n<p>{intro}</p>\n\
                  <p>{as_label} <strong>{email}</strong></p>\n\
@@ -106,7 +108,6 @@ pub async fn home(
                 code = lang.code(),
                 sign_out = pages::escape(strings.home_sign_out),
             );
-            let current = pages::current_path(&uri);
             pages::html_response(pages::document(lang, strings.home_title, &body, current))
         }
         None => Redirect::to(login::login_url(lang, "").as_str()).into_response(),

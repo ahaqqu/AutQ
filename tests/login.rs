@@ -756,6 +756,76 @@ async fn switch_google_account_replaces_the_session_after_google_succeeds() {
     mock.shutdown().await;
 }
 
+/// An explicitly chosen UI language survives the account switch: the home
+/// switch action carries the page's own path + query as the landing target,
+/// so `/?lang=id` comes back as `/?lang=id` instead of `/` (which would
+/// re-render from Accept-Language).
+#[tokio::test]
+async fn switch_account_keeps_the_chosen_ui_language() {
+    support::tracing_init();
+    let mock = mock_google::MockGoogle::start_switching().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state);
+
+    let jar_a = support::login_via_google(&app, &mock, "%2F%3Flang%3Did").await;
+    let home = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/?lang=id")
+                .header(header::COOKIE, cookie_header(&jar_a))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(home.status(), StatusCode::OK);
+    let home_body = body_string(home.into_body()).await;
+    assert!(home_body.contains("lang=\"id\""), "{home_body}");
+    assert!(
+        home_body.contains(
+            "href=\"/login/google?lang=id&amp;continue=%2F%3Flang%3Did&amp;prompt=select_account\""
+        ),
+        "switch link must carry the page's own path + query: {home_body}"
+    );
+
+    // Second mock hit → identity B; the landing keeps the id label.
+    let (callback, jar_b) = drive_login(
+        &app,
+        &mock,
+        "/login/google?lang=id&continue=%2F%3Flang%3Did&prompt=select_account",
+        jar_a,
+        None,
+    )
+    .await;
+    assert_eq!(callback.status(), StatusCode::SEE_OTHER);
+    let landed = callback
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(landed, "/?lang=id");
+    let home_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(landed)
+                .header(header::COOKIE, cookie_header(&jar_b))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(home_b.status(), StatusCode::OK);
+    let home_b_body = body_string(home_b.into_body()).await;
+    assert!(home_b_body.contains("lang=\"id\""), "{home_b_body}");
+    assert!(home_b_body.contains("child@example.com"), "{home_b_body}");
+    assert!(home_b_body.contains("Ganti akun Google"), "{home_b_body}");
+
+    mock.shutdown().await;
+}
+
 /// The A1 redesign (owner-approved 2026-12-29): dark espresso stage with
 /// gold/berry glows, porcelain card, gold CTA ramp, berry notices/focus
 /// rings, cream text — plus `color-scheme: dark` and the `theme-color` meta.
