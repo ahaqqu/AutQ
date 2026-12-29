@@ -11,102 +11,9 @@ use axum::http::{header, Request, StatusCode};
 use tower::ServiceExt;
 
 use support::{
-    body_string, capture_cookies, cookie_header, mock_google, query_param, test_state_with_google,
+    body_string, capture_cookies, cookie_header, google_roundtrip, mock_google, query_param,
+    test_state_with_google,
 };
-
-/// Drive one full login round-trip starting at `start_uri` (an AutQ
-/// `/login/google?…` URL, so callers can carry `prompt=select_account` and an
-/// existing session `jar`): /login/google → mock Google → callback.
-/// Returns (final callback response, cookie jar).
-async fn drive_login(
-    app: &axum::Router,
-    mock: &mock_google::MockGoogle,
-    start_uri: &str,
-    jar: Vec<(String, String)>,
-    state_override: Option<String>,
-) -> (axum::http::Response<Body>, Vec<(String, String)>) {
-    let mut jar = jar;
-
-    // 1. Start the OAuth round-trip.
-    let start = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(start_uri)
-                .header(header::COOKIE, cookie_header(&jar))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(start.status(), StatusCode::SEE_OTHER);
-    capture_cookies(&start, &mut jar);
-    let authorize_url = start
-        .headers()
-        .get(header::LOCATION)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
-    assert!(
-        authorize_url.starts_with(&mock.base_url),
-        "authorize URL must point at the upstream: {authorize_url}"
-    );
-    assert!(authorize_url.contains("response_type=code"));
-    assert!(authorize_url.contains("client_id=mock-google-client-id"));
-    assert!(authorize_url.contains("code_challenge_method=S256"));
-    assert!(authorize_url.contains("scope=openid"));
-
-    // 2. The upstream "authenticates" and redirects back with code + state.
-    //    No-redirect client: the bounce points at the fake public origin and
-    //    the "browser" (this test) follows it manually, as a real one would.
-    let browser = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
-    let bounced = browser.get(&authorize_url).send().await.unwrap();
-    assert_eq!(bounced.status(), StatusCode::SEE_OTHER);
-    let callback_uri = bounced
-        .headers()
-        .get(header::LOCATION)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
-    // The upstream bounces to the absolute registered redirect_uri; reduce it
-    // to path + query for the in-process request (same-origin in production).
-    let callback_uri = if let Some(idx) = callback_uri.find("/login/") {
-        callback_uri[idx..].to_owned()
-    } else {
-        callback_uri
-    };
-    assert!(callback_uri.starts_with("/login/google/callback"));
-
-    // 3. Callback at AutQ with the browser's session cookie.
-    let returned_state = query_param(&callback_uri, "state").unwrap();
-    let callback_uri = match state_override {
-        Some(tampered) => callback_uri.replace(
-            &format!("state={returned_state}"),
-            &format!("state={tampered}"),
-        ),
-        None => callback_uri,
-    };
-    let callback_path = format!("{callback_uri}&lang=en");
-    let callback = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(callback_path)
-                .header(header::COOKIE, cookie_header(&jar))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    capture_cookies(&callback, &mut jar);
-    let _ = returned_state;
-    (callback, jar)
-}
 
 #[tokio::test]
 async fn login_page_renders_english_and_indonesian() {
@@ -313,7 +220,7 @@ async fn full_google_signin_establishes_sso_session() {
     let state = test_state_with_google(mock.base_url.clone()).await;
     let app = support::test_router(state.clone());
 
-    let (callback, jar) = drive_login(
+    let (callback, jar) = google_roundtrip(
         &app,
         &mock,
         "/login/google?lang=en&continue=%2F%3Flang%3Den",
@@ -402,7 +309,7 @@ async fn session_identifier_rotates_at_login() {
         .map(|(_, v)| v.clone())
         .expect("anonymous session cookie set at sign-in start");
 
-    let (callback, jar_after) = drive_login(
+    let (callback, jar_after) = google_roundtrip(
         &app,
         &mock,
         "/login/google?lang=en&continue=%2F",
@@ -431,7 +338,7 @@ async fn state_mismatch_is_rejected() {
     let state = test_state_with_google(mock.base_url.clone()).await;
     let app = support::test_router(state.clone());
 
-    let (callback, _jar) = drive_login(
+    let (callback, _jar) = google_roundtrip(
         &app,
         &mock,
         "/login/google?lang=en&continue=%2F",
@@ -473,7 +380,7 @@ async fn unverified_google_email_fails_closed() {
     let state = test_state_with_google(mock.base_url.clone()).await;
     let app = support::test_router(state.clone());
 
-    let (callback, _jar) = drive_login(
+    let (callback, _jar) = google_roundtrip(
         &app,
         &mock,
         "/login/google?lang=en&continue=%2F",
@@ -508,7 +415,7 @@ async fn second_login_upserts_same_sub() {
     let state = test_state_with_google(mock.base_url.clone()).await;
     let app = support::test_router(state.clone());
 
-    let _ = drive_login(
+    let _ = google_roundtrip(
         &app,
         &mock,
         "/login/google?lang=en&continue=%2F",
@@ -522,7 +429,7 @@ async fn second_login_upserts_same_sub() {
         .unwrap();
 
     // Fresh browser session, same Google account.
-    let _ = drive_login(
+    let _ = google_roundtrip(
         &app,
         &mock,
         "/login/google?lang=en&continue=%2F",
@@ -554,7 +461,7 @@ async fn logout_ends_the_sso_session() {
     let state = test_state_with_google(mock.base_url.clone()).await;
     let app = support::test_router(state.clone());
 
-    let (_callback, jar) = drive_login(
+    let (_callback, jar) = google_roundtrip(
         &app,
         &mock,
         "/login/google?lang=en&continue=%2F",
@@ -617,7 +524,7 @@ async fn open_redirect_via_continue_is_contained() {
     let app = support::test_router(state);
 
     // A scheme-carrying "continue" must be normalized to "/".
-    let (callback, _jar) = drive_login(
+    let (callback, _jar) = google_roundtrip(
         &app,
         &mock,
         "/login/google?lang=en&continue=https%3A%2F%2Fevil.example%2Fsteal",
@@ -692,7 +599,7 @@ async fn switch_google_account_replaces_the_session_after_google_succeeds() {
     let app = support::test_router(state.clone());
 
     // 1. Sign in as identity A.
-    let (callback_a, jar_a) = drive_login(
+    let (callback_a, jar_a) = google_roundtrip(
         &app,
         &mock,
         "/login/google?lang=en&continue=%2F",
@@ -723,7 +630,7 @@ async fn switch_google_account_replaces_the_session_after_google_succeeds() {
     assert!(home_a_body.contains("parent@example.com"), "{home_a_body}");
 
     // 2. The switch action from home: second Google hit → identity B.
-    let (callback_b, jar_b) = drive_login(
+    let (callback_b, jar_b) = google_roundtrip(
         &app,
         &mock,
         "/login/google?lang=en&continue=%2F&prompt=select_account",
@@ -935,7 +842,7 @@ async fn switch_account_keeps_the_chosen_ui_language() {
     );
 
     // Second mock hit → identity B; the landing keeps the id label.
-    let (callback, jar_b) = drive_login(
+    let (callback, jar_b) = google_roundtrip(
         &app,
         &mock,
         "/login/google?lang=id&continue=%2F%3Flang%3Did&prompt=select_account",

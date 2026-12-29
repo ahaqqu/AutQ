@@ -1079,7 +1079,7 @@ async fn select_account_bypasses_session_then_completes_without_loop() {
     // the code for B — not bounce back to /login again (no loop).
     let start_uri =
         format!("/login/google?lang=en&continue={encoded_continue}&prompt=select_account");
-    let (callback, jar_b) = support::google_roundtrip(&app, &start_uri, jar_a).await;
+    let (callback, jar_b) = support::google_roundtrip(&app, &mock, &start_uri, jar_a, None).await;
     assert_eq!(
         callback
             .headers()
