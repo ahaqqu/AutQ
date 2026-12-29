@@ -14,22 +14,25 @@ use support::{
     body_string, capture_cookies, cookie_header, mock_google, query_param, test_state_with_google,
 };
 
-/// Drive one full login round-trip: /login → /login/google → mock Google →
-/// callback. Returns (final callback response, cookie jar).
+/// Drive one full login round-trip starting at `start_uri` (an AutQ
+/// `/login/google?…` URL, so callers can carry `prompt=select_account` and an
+/// existing session `jar`): /login/google → mock Google → callback.
+/// Returns (final callback response, cookie jar).
 async fn drive_login(
     app: &axum::Router,
     mock: &mock_google::MockGoogle,
-    continue_to: &str,
+    start_uri: &str,
+    jar: Vec<(String, String)>,
     state_override: Option<String>,
 ) -> (axum::http::Response<Body>, Vec<(String, String)>) {
-    let mut jar: Vec<(String, String)> = Vec::new();
+    let mut jar = jar;
 
     // 1. Start the OAuth round-trip.
     let start = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/login/google?lang=en&continue={continue_to}"))
+                .uri(start_uri)
                 .header(header::COOKIE, cookie_header(&jar))
                 .body(Body::empty())
                 .unwrap(),
@@ -132,6 +135,8 @@ async fn login_page_renders_english_and_indonesian() {
     let en_body = body_string(en.into_body()).await;
     assert!(en_body.contains("Sign in with Google"));
     assert!(en_body.contains("href=\"/login/google"));
+    // The language toggle stays on the login page.
+    assert!(en_body.contains("href=\"/login?lang=id\""));
     assert!(en_body.contains("Bahasa Indonesia"));
 
     let id = app
@@ -148,6 +153,118 @@ async fn login_page_renders_english_and_indonesian() {
     assert!(id_body.contains("Masuk dengan Google"));
     assert!(id_body.contains("lang=\"id\""));
     assert!(id_body.contains(">English<"));
+    assert!(id_body.contains("href=\"/login?lang=en\""));
+}
+
+/// The `prompt=select_account` hint rides from the login page onto the Google
+/// start link; unsupported prompt values are ignored, and the language
+/// toggle preserves `continue` + `prompt` context.
+#[tokio::test]
+async fn login_page_carries_select_account_prompt_to_google() {
+    support::tracing_init();
+    let state = test_state_with_google(String::new()).await;
+    let app = support::test_router(state);
+
+    let selected = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/login?continue=%2F&prompt=select_account")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(selected.status(), StatusCode::OK);
+    let body = body_string(selected.into_body()).await;
+    assert!(
+        body.contains("href=\"/login/google?lang=en&amp;continue=%2F&amp;prompt=select_account\""),
+        "start link must carry prompt=select_account: {body}"
+    );
+    assert!(
+        body.contains("href=\"/login?continue=%2F&amp;prompt=select_account&amp;lang=id\""),
+        "language toggle must preserve continue + prompt: {body}"
+    );
+
+    // Unsupported prompt value: ignored on the login page (no `prompt` on the
+    // start link) — `/authorize` is where non-whitelisted prompts are
+    // protocol errors.
+    let rejected = app
+        .oneshot(
+            Request::builder()
+                .uri("/login?continue=%2F&prompt=login")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::OK);
+    let body = body_string(rejected.into_body()).await;
+    assert!(
+        body.contains("href=\"/login/google?lang=en&amp;continue=%2F\""),
+        "{body}"
+    );
+    assert!(!body.contains("prompt=select_account"), "{body}");
+}
+
+/// `prompt=select_account` on `/login/google` must reach the upstream
+/// authorization URL as the OIDC `prompt` request parameter.
+#[tokio::test]
+async fn select_account_prompt_reaches_google_authorize_url() {
+    support::tracing_init();
+    let mock = mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state);
+
+    let start = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/login/google?lang=en&continue=%2F&prompt=select_account")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(start.status(), StatusCode::SEE_OTHER);
+    let authorize_url = start
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(authorize_url.starts_with(&mock.base_url), "{authorize_url}");
+    assert!(
+        authorize_url.contains("prompt=select_account"),
+        "{authorize_url}"
+    );
+    // The prompt changes nothing about the protocol round-trip.
+    assert!(authorize_url.contains("response_type=code"));
+    assert!(authorize_url.contains("nonce="));
+    assert!(authorize_url.contains("code_challenge_method=S256"));
+
+    // Without the hint there is no prompt parameter at all.
+    let start = app
+        .oneshot(
+            Request::builder()
+                .uri("/login/google?lang=en&continue=%2F")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(start.status(), StatusCode::SEE_OTHER);
+    let authorize_url = start
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(!authorize_url.contains("prompt="), "{authorize_url}");
+
+    mock.shutdown().await;
 }
 
 #[tokio::test]
@@ -157,7 +274,14 @@ async fn full_google_signin_establishes_sso_session() {
     let state = test_state_with_google(mock.base_url.clone()).await;
     let app = support::test_router(state.clone());
 
-    let (callback, jar) = drive_login(&app, &mock, "/?lang=en", None).await;
+    let (callback, jar) = drive_login(
+        &app,
+        &mock,
+        "/login/google?lang=en&continue=%2F%3Flang%3Den",
+        Vec::new(),
+        None,
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     let landed = callback
         .headers()
@@ -184,6 +308,13 @@ async fn full_google_signin_establishes_sso_session() {
     let home_body = body_string(home.into_body()).await;
     assert!(home_body.contains("parent@example.com"));
     assert!(home_body.contains("Sign out"));
+    // The account-switch action starts the chooser flow and lands on home.
+    assert!(home_body.contains("Switch Google account"));
+    assert!(
+        home_body
+            .contains("href=\"/login/google?lang=en&amp;continue=%2F&amp;prompt=select_account\""),
+        "{home_body}"
+    );
 
     // Canonical identity was created.
     let users: (String,) = sqlx::query_as("SELECT sub FROM users WHERE google_subject = ?")
@@ -232,7 +363,14 @@ async fn session_identifier_rotates_at_login() {
         .map(|(_, v)| v.clone())
         .expect("anonymous session cookie set at sign-in start");
 
-    let (callback, jar_after) = drive_login(&app, &mock, "/", None).await;
+    let (callback, jar_after) = drive_login(
+        &app,
+        &mock,
+        "/login/google?lang=en&continue=%2F",
+        Vec::new(),
+        None,
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     let post_login_cookie = jar_after
         .iter()
@@ -254,7 +392,14 @@ async fn state_mismatch_is_rejected() {
     let state = test_state_with_google(mock.base_url.clone()).await;
     let app = support::test_router(state.clone());
 
-    let (callback, _jar) = drive_login(&app, &mock, "/", Some("attacker-state".to_owned())).await;
+    let (callback, _jar) = drive_login(
+        &app,
+        &mock,
+        "/login/google?lang=en&continue=%2F",
+        Vec::new(),
+        Some("attacker-state".to_owned()),
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     let landed = callback
         .headers()
@@ -289,7 +434,14 @@ async fn unverified_google_email_fails_closed() {
     let state = test_state_with_google(mock.base_url.clone()).await;
     let app = support::test_router(state.clone());
 
-    let (callback, _jar) = drive_login(&app, &mock, "/", None).await;
+    let (callback, _jar) = drive_login(
+        &app,
+        &mock,
+        "/login/google?lang=en&continue=%2F",
+        Vec::new(),
+        None,
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     let landed = callback
         .headers()
@@ -317,14 +469,28 @@ async fn second_login_upserts_same_sub() {
     let state = test_state_with_google(mock.base_url.clone()).await;
     let app = support::test_router(state.clone());
 
-    let _ = drive_login(&app, &mock, "/", None).await;
+    let _ = drive_login(
+        &app,
+        &mock,
+        "/login/google?lang=en&continue=%2F",
+        Vec::new(),
+        None,
+    )
+    .await;
     let (sub1,): (String,) = sqlx::query_as("SELECT sub FROM users")
         .fetch_one(&state.pool)
         .await
         .unwrap();
 
     // Fresh browser session, same Google account.
-    let _ = drive_login(&app, &mock, "/", None).await;
+    let _ = drive_login(
+        &app,
+        &mock,
+        "/login/google?lang=en&continue=%2F",
+        Vec::new(),
+        None,
+    )
+    .await;
     let (sub2,): (String,) = sqlx::query_as("SELECT sub FROM users")
         .fetch_one(&state.pool)
         .await
@@ -349,7 +515,14 @@ async fn logout_ends_the_sso_session() {
     let state = test_state_with_google(mock.base_url.clone()).await;
     let app = support::test_router(state.clone());
 
-    let (_callback, jar) = drive_login(&app, &mock, "/", None).await;
+    let (_callback, jar) = drive_login(
+        &app,
+        &mock,
+        "/login/google?lang=en&continue=%2F",
+        Vec::new(),
+        None,
+    )
+    .await;
 
     let logout = app
         .clone()
@@ -405,7 +578,14 @@ async fn open_redirect_via_continue_is_contained() {
     let app = support::test_router(state);
 
     // A scheme-carrying "continue" must be normalized to "/".
-    let (callback, _jar) = drive_login(&app, &mock, "https://evil.example/steal", None).await;
+    let (callback, _jar) = drive_login(
+        &app,
+        &mock,
+        "/login/google?lang=en&continue=https%3A%2F%2Fevil.example%2Fsteal",
+        Vec::new(),
+        None,
+    )
+    .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
     let landed = callback
         .headers()
@@ -458,4 +638,120 @@ async fn session_without_creation_marker_is_destroyed_fail_closed() {
         autq::routes::home::current_user_id(&session, &state).await,
         Some(42)
     );
+}
+
+/// The full account-switch journey (§4.2/§4.3): sign in as identity A, start
+/// the home page's switch action, choose identity B at the mock Google
+/// chooser (`prompt=select_account`), and end up with a rotated session
+/// speaking for B. The A session is only replaced after Google succeeds —
+/// A's session id is alive right up to the callback, and dead afterwards.
+#[tokio::test]
+async fn switch_google_account_replaces_the_session_after_google_succeeds() {
+    support::tracing_init();
+    let mock = mock_google::MockGoogle::start_switching().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+
+    // 1. Sign in as identity A.
+    let (callback_a, jar_a) = drive_login(
+        &app,
+        &mock,
+        "/login/google?lang=en&continue=%2F",
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(callback_a.status(), StatusCode::SEE_OTHER);
+    let pre_switch_session = jar_a
+        .iter()
+        .find(|(name, _)| name == "autq_session")
+        .map(|(_, value)| value.clone())
+        .expect("identity A session cookie");
+
+    let home_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::COOKIE, cookie_header(&jar_a))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(home_a.status(), StatusCode::OK);
+    let home_a_body = body_string(home_a.into_body()).await;
+    assert!(home_a_body.contains("parent@example.com"), "{home_a_body}");
+
+    // 2. The switch action from home: second Google hit → identity B.
+    let (callback_b, jar_b) = drive_login(
+        &app,
+        &mock,
+        "/login/google?lang=en&continue=%2F&prompt=select_account",
+        jar_a,
+        None,
+    )
+    .await;
+    assert_eq!(callback_b.status(), StatusCode::SEE_OTHER);
+    let landed_b = callback_b
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(landed_b, "/", "continue=/ lands on home, not a loop");
+
+    // 3. The session is now identity B, under a rotated session id.
+    let post_switch_session = jar_b
+        .iter()
+        .find(|(name, _)| name == "autq_session")
+        .map(|(_, value)| value.clone())
+        .expect("identity B session cookie");
+    assert_ne!(
+        pre_switch_session, post_switch_session,
+        "session identifier must rotate at the switch (§4.9.12)"
+    );
+    let home_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::COOKIE, cookie_header(&jar_b))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(home_b.status(), StatusCode::OK);
+    let home_b_body = body_string(home_b.into_body()).await;
+    assert!(home_b_body.contains("child@example.com"), "{home_b_body}");
+    assert!(!home_b_body.contains("parent@example.com"), "{home_b_body}");
+
+    // 4. Identity A's row survives (both identities exist side by side).
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+
+    // 5. A's old session id no longer authenticates — replaced, not shared.
+    let stale_jar = vec![("autq_session".to_owned(), pre_switch_session)];
+    let stale_home = app
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::COOKIE, cookie_header(&stale_jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        stale_home.status(),
+        StatusCode::SEE_OTHER,
+        "the pre-switch session must be gone after the switch"
+    );
+
+    mock.shutdown().await;
 }

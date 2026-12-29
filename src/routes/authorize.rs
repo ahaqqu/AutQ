@@ -3,9 +3,14 @@
 //! echoed, exact redirect match, RFC 9207 `iss` in the response (§4.9
 //! items 2/10, T2/T3).
 //!
-//! Unauthenticated users are sent to `/login?continue=…` carrying the raw
-//! request; after login the flow re-enters here and completes with a code.
-//! Errors before client/redirect validation are direct 400s (never redirect
+//! Unauthenticated users are sent to `/login?continue=…` carrying the request;
+//! after login the flow re-enters here and completes with a code.
+//! `prompt=select_account` bypasses any existing session the same way so the
+//! browser re-picks a Google identity (account switching, §4.3); `prompt`
+//! is stripped from the stored continue target, which makes the post-callback
+//! re-entry complete once instead of looping. Unsupported prompt values are
+//! rejected with the protocol `invalid_request` response. Errors before
+//! client/redirect validation are direct 400s (never redirect
 //! to an unvalidated URI); later errors redirect with `error=` (OAuth 2.0
 //! §4.1.2.1).
 
@@ -13,7 +18,7 @@ use std::collections::HashMap;
 
 use std::sync::Arc;
 
-use axum::extract::{Query, RawQuery, State};
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use tower_sessions::Session;
@@ -29,7 +34,6 @@ pub async fn authorize(
     State(state): State<Arc<AppState>>,
     session: Session,
     Query(params): Query<HashMap<String, String>>,
-    RawQuery(raw): RawQuery,
 ) -> Response {
     // Pre-validation: client + redirect first.
     let Some(client_id) = params.get("client_id").cloned() else {
@@ -113,12 +117,34 @@ pub async fn authorize(
         return protocol_error("invalid_scope", "openid scope is required");
     }
 
-    // Authentication gate: unauthenticated → /login with the raw query as the
-    // continue target (the flow re-enters here after sign-in).
+    // Prompt whitelist (§4.3 account switching). Only `select_account` is
+    // accepted: it forces a fresh upstream account choice. Any other value is
+    // a protocol violation → `invalid_request` via the validated redirect.
+    // Checked after full request validation so a bypass only fires for
+    // otherwise-valid flows (the post-callback re-entry must be able to
+    // complete, or the redirect would be wasted).
+    let select_account = match params.get("prompt").map(String::as_str) {
+        Some("select_account") => true,
+        Some(_) => {
+            return protocol_error(
+                "invalid_request",
+                "unsupported prompt value; only select_account is supported",
+            );
+        }
+        None => false,
+    };
+
+    // Authentication gate: unauthenticated → /login with the request as the
+    // continue target (the flow re-enters here after sign-in). With
+    // `prompt=select_account` an existing session is bypassed the same way —
+    // but NOT destroyed: the callback replaces it only after Google succeeds,
+    // so a cancelled upstream choice leaves the current session intact. The
+    // continue target has `prompt` stripped, so the post-callback re-entry
+    // (no prompt) issues the code and stops — no redirect loop.
     let user_id = match home::current_user_id(&session, &state).await {
-        Some(user_id) => user_id,
-        None => {
-            return Redirect::to(login_continue_target(raw.as_deref(), None).as_str())
+        Some(user_id) if !select_account => user_id,
+        _ => {
+            return Redirect::to(login_continue_target(&params, select_account).as_str())
                 .into_response();
         }
     };
@@ -128,8 +154,10 @@ pub async fn authorize(
         .flatten()
     else {
         // Session pointed at a purged identity (A10 cascade): reset + re-login.
+        // (Unreachable with select_account=true — that bypass returned above.)
         let _ = session.delete().await;
-        return Redirect::to(login_continue_target(raw.as_deref(), None).as_str()).into_response();
+        return Redirect::to(login_continue_target(&params, select_account).as_str())
+            .into_response();
     };
 
     // Consent: first-party clients skip it (§1: skip_consent=true).
@@ -223,17 +251,37 @@ pub async fn authorize(
     .into_response()
 }
 
-/// `/login?continue=…` with the still-encoded authorize query embedded.
-fn login_continue_target(raw_query: Option<&str>, lang: Option<&str>) -> String {
-    let continue_path = match raw_query {
-        Some(q) if !q.is_empty() => format!("/authorize?{q}"),
-        _ => "/authorize".to_owned(),
+/// `/login?continue=…` with the authorize request embedded for the post-login
+/// re-entry. The query is rebuilt from the *decoded* parameters — re-encoded
+/// through the one canonical encoder — with `prompt` removed. Stripping
+/// `prompt` is the loop guard: the re-entry after the Google callback carries
+/// no prompt, issues the code, and stops. When the login leg itself should
+/// reach the account chooser, `prompt=select_account` rides on the /login URL.
+fn login_continue_target(params: &HashMap<String, String>, select_account: bool) -> String {
+    let mut pairs: Vec<String> = params
+        .iter()
+        .filter(|(key, _)| key.as_str() != "prompt")
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                percent_encode_component(key),
+                percent_encode_component(value)
+            )
+        })
+        .collect();
+    pairs.sort();
+    let continue_path = if pairs.is_empty() {
+        "/authorize".to_owned()
+    } else {
+        format!("/authorize?{}", pairs.join("&"))
     };
     let encoded = percent_encode_component(&continue_path);
-    match lang {
-        Some(code) => format!("/login?continue={encoded}&lang={code}"),
-        None => format!("/login?continue={encoded}"),
-    }
+    let prompt_extra = if select_account {
+        "&prompt=select_account"
+    } else {
+        ""
+    };
+    format!("/login?continue={encoded}{prompt_extra}")
 }
 
 fn bad_request(message: &str) -> Response {

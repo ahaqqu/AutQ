@@ -73,6 +73,8 @@ pub struct Strings {
     pub home_title: &'static str,
     pub home_intro: &'static str,
     pub home_signed_in_as: &'static str,
+    /// Start the Google account-chooser flow to switch identities (§4.2).
+    pub home_switch_account: &'static str,
     pub home_sign_out: &'static str,
     pub switch_language: &'static str,
     pub footer_note: &'static str,

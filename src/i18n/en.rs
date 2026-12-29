@@ -15,6 +15,7 @@ pub const STRINGS: Strings = Strings {
     home_title: "Signed in",
     home_intro: "This AutQ session enables single sign-on for the ahaqqu.com apps.",
     home_signed_in_as: "Signed in as",
+    home_switch_account: "Switch Google account",
     home_sign_out: "Sign out",
     switch_language: "Bahasa Indonesia",
     footer_note: "AutQ — identity for the ahaqqu.com family",

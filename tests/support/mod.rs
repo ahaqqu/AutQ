@@ -141,18 +141,39 @@ pub async fn login_via_google(
     _mock: &mock_google::MockGoogle,
     continue_to: &str,
 ) -> Vec<(String, String)> {
+    let (_, jar) = google_roundtrip(
+        app,
+        &format!("/login/google?lang=en&continue={continue_to}"),
+        Vec::new(),
+    )
+    .await;
+    jar
+}
+
+/// One full Google round-trip starting at an explicit `/login/google?…`
+/// `start_uri` (so callers can carry `prompt=select_account`), using and
+/// updating the browser's cookie `jar`. Returns the AutQ callback response
+/// (whose Location is the post-login landing) and the updated jar.
+pub async fn google_roundtrip(
+    app: &Router,
+    start_uri: &str,
+    jar: Vec<(String, String)>,
+) -> (
+    axum::http::Response<axum::body::Body>,
+    Vec<(String, String)>,
+) {
     let browser = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let mut jar: Vec<(String, String)> = Vec::new();
+    let mut jar = jar;
 
     // 1. Start the OAuth round-trip at AutQ.
     let start = app
         .clone()
         .oneshot(
             axum::http::Request::builder()
-                .uri(format!("/login/google?lang=en&continue={continue_to}"))
+                .uri(start_uri)
                 .header(header::COOKIE, cookie_header(&jar))
                 .body(axum::body::Body::empty())
                 .unwrap(),
@@ -198,7 +219,7 @@ pub async fn login_via_google(
         .unwrap();
     assert_eq!(callback.status(), axum::http::StatusCode::SEE_OTHER);
     capture_cookies(&callback, &mut jar);
-    jar
+    (callback, jar)
 }
 
 pub fn test_router(state: Arc<AppState>) -> Router {

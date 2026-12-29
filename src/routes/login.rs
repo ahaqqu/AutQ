@@ -19,6 +19,10 @@ pub struct LoginQuery {
     pub continue_to: Option<String>,
     /// Notice key: signed_out | upstream | csrf | unverified | disabled
     pub notice: Option<String>,
+    /// Upstream prompt hint (§4.2): only `select_account` is acted on — it
+    /// rides on the Google start link so the browser reaches the account
+    /// chooser. Any other value is ignored here.
+    pub prompt: Option<String>,
 }
 
 /// Only same-origin relative paths may be used as a post-login target.
@@ -53,6 +57,7 @@ pub async fn login_page(
     State(_state): State<Arc<AppState>>,
     Query(query): Query<LoginQuery>,
     headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
 ) -> axum::response::Response {
     let accept_language = headers
         .get(axum::http::header::ACCEPT_LANGUAGE)
@@ -72,10 +77,16 @@ pub async fn login_page(
         .unwrap_or_default();
 
     let continue_to = safe_continue(query.continue_to.as_deref());
+    let prompt_suffix = if query.prompt.as_deref() == Some("select_account") {
+        "&prompt=select_account"
+    } else {
+        ""
+    };
     let start_url = format!(
-        "/login/google?lang={}&continue={}",
+        "/login/google?lang={}&continue={}{}",
         lang.code(),
-        crate::util::percent_encode_component(&continue_to)
+        crate::util::percent_encode_component(&continue_to),
+        prompt_suffix
     );
     let body = format!(
         "<h1>{title}</h1>\n<p>{subtitle}</p>\n{notice}\n\
@@ -83,10 +94,20 @@ pub async fn login_page(
         title = pages::escape(strings.login_title),
         subtitle = pages::escape(strings.login_subtitle),
         google = pages::escape(strings.login_google),
-        start_url = start_url,
+        // Attribute context: `&` separators must be entity-escaped.
+        start_url = pages::escape(&start_url),
     );
     // axum maps a bare String return to text/plain; nosniff would then stop
     // browsers from rendering the page at all (found live in the Gate 3
     // browser run). Pages MUST go through html_response.
-    super::pages::html_response(super::pages::document(lang, strings.login_title, &body))
+    let current = uri
+        .path_and_query()
+        .map(|pq| pq.as_str().to_owned())
+        .unwrap_or_else(|| "/login".to_owned());
+    super::pages::html_response(super::pages::document(
+        lang,
+        strings.login_title,
+        &body,
+        &current,
+    ))
 }
