@@ -795,6 +795,112 @@ async fn switch_google_account_replaces_the_session_after_google_succeeds() {
     mock.shutdown().await;
 }
 
+/// Cancelling at Google's chooser (the upstream bounces back with
+/// `error=access_denied`) must leave the signed-in session untouched. The
+/// switch stashes its OAuth state inside A's *live* session, so this is the
+/// path where a premature rotation or deletion would surface.
+#[tokio::test]
+async fn cancelled_account_switch_keeps_the_signed_in_session() {
+    support::tracing_init();
+    let mock = mock_google::MockGoogle::start_switching().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    let session_cookie = |jar: &[(String, String)]| {
+        jar.iter()
+            .find(|(name, _)| name == "autq_session")
+            .map(|(_, value)| value.clone())
+            .expect("session cookie")
+    };
+
+    // Signed in as identity A.
+    let jar_a = support::login_via_google(&app, &mock, "%2F").await;
+    let pre_switch_session = session_cookie(&jar_a);
+
+    // Start the switch: the OAuth stash is written into A's live session and
+    // the browser is pointed at the upstream chooser.
+    let start = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/login/google?lang=en&continue=%2F&prompt=select_account")
+                .header(header::COOKIE, cookie_header(&jar_a))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(start.status(), StatusCode::SEE_OTHER);
+    let mut jar = jar_a;
+    capture_cookies(&start, &mut jar);
+    let authorize_url = start
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        authorize_url.contains("prompt=select_account"),
+        "{authorize_url}"
+    );
+    let state_param = query_param(&authorize_url, "state").expect("state on upstream URL");
+
+    // The user cancels: Google returns error=access_denied with the state.
+    let callback = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/login/google/callback?error=access_denied&state={state_param}&lang=en"
+                ))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(callback.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        callback
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "/login?lang=en&notice=upstream"
+    );
+    let mut jar_after = jar;
+    capture_cookies(&callback, &mut jar_after);
+
+    // A's session — same id, no rotation — still authenticates as A.
+    assert_eq!(
+        session_cookie(&jar_after),
+        pre_switch_session,
+        "no rotation before Google succeeds (§4.9.12)"
+    );
+    let home = app
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::COOKIE, cookie_header(&jar_after))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(home.status(), StatusCode::OK, "home must still render");
+    let body = body_string(home.into_body()).await;
+    assert!(body.contains("parent@example.com"), "{body}");
+    assert!(!body.contains("child@example.com"), "{body}");
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "no identity is created on a cancelled switch");
+
+    mock.shutdown().await;
+}
+
 /// An explicitly chosen UI language survives the account switch: the home
 /// switch action carries the page's own path + query as the landing target,
 /// so `/?lang=id` comes back as `/?lang=id` instead of `/` (which would
