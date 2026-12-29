@@ -755,3 +755,48 @@ async fn switch_google_account_replaces_the_session_after_google_succeeds() {
 
     mock.shutdown().await;
 }
+
+/// The A1 redesign (owner-approved 2026-12-29): dark espresso stage with
+/// gold/berry glows, porcelain card, gold CTA ramp, berry notices/focus
+/// rings, cream text — plus `color-scheme: dark` and the `theme-color` meta.
+/// CSP stays strict: one inline `<style>`, no scripts, no external assets.
+#[tokio::test]
+async fn pages_render_on_the_a1_palette() {
+    support::tracing_init();
+    let state = test_state_with_google(String::new()).await;
+    let app = support::test_router(state);
+
+    let login = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/login")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login.status(), StatusCode::OK);
+    let body = body_string(login.into_body()).await;
+    for marker in [
+        "color-scheme:dark",
+        "background:#100D0B",
+        "<meta name=\"theme-color\" content=\"#1A1513\">",
+        "linear-gradient(180deg,#FFFCF7,#FAF2E5)",
+        "linear-gradient(135deg,#FBB924,#EE960B)",
+        "#D81661",
+        "#C20E56",
+        "#980942",
+        "#FCE7F0",
+        "#211C19",
+        "#FFF9F2",
+        "<p class=\"brand\">AutQ</p>",
+    ] {
+        assert!(body.contains(marker), "missing palette marker: {marker}");
+    }
+    assert!(!body.contains("<script"), "pages must not carry scripts");
+    assert!(
+        !body.contains("src="),
+        "pages must not carry external assets"
+    );
+}

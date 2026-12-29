@@ -1,5 +1,9 @@
 //! Minimal HTML rendering: one document shell + escaping. No templating
 //! engine — the pages are tiny and fully auditable (login + signed-in home).
+//! The stylesheet uses the RumaQ A1 semantic palette (espresso stage/canvas,
+//! porcelain card, gold CTA/hairlines, berry accents, cream text) with
+//! system font stacks only — CSP stays `style-src 'unsafe-inline'` with no
+//! scripts, external assets, or web fonts (§4.9 item 4).
 
 use crate::i18n::Lang;
 
@@ -19,23 +23,43 @@ pub fn escape(value: &str) -> String {
     out
 }
 
-const CSS: &str = ":root{color-scheme:light dark}\
-body{font-family:system-ui,sans-serif;display:flex;min-height:100vh;margin:0;\
-align-items:center;justify-content:center;background:#f6f7f8;color:#1a1d21}\
-@media(prefers-color-scheme:dark){body{background:#141619;color:#e8eaed}}\
-main{max-width:26rem;padding:2.5rem;text-align:center}\
-h1{font-size:1.4rem;margin:0 0 .5rem}p{margin:.4rem 0;color:#5c6470}\
-@media(prefers-color-scheme:dark){p{color:#9aa0a6}}\
-.notice{padding:.6rem;border:1px solid #d8dde3;border-radius:.5rem;font-size:.9rem}\
-.button{display:inline-block;margin-top:1.2rem;padding:.7rem 1.4rem;border-radius:.5rem;\
-background:#1a73e8;color:#fff;text-decoration:none;font-weight:600}\
-.button:visited{color:#fff}.button:hover{background:#1765cc}\
-.lang{margin-top:1.4rem;font-size:.85rem}\
-.lang a{color:inherit}footer{margin-top:2rem;font-size:.75rem;color:#9aa0a6}\
-form.buttonlike{display:inline}\
-button{font:inherit;font-weight:600;border:none;border-radius:.5rem;padding:.7rem 1.4rem;\
-background:#1a73e8;color:#fff;cursor:pointer;margin-top:1.2rem}\
-button:hover{background:#1765cc}";
+// RumaQ A1 tokens: stage `#100D0B`, canvas `#1A1513`, porcelain card
+// `#FFFCF7 → #FAF2E5`, espresso `#211C19`, gold ramp `#FBB924 → #EE960B`,
+// berry `#D81661 / #C20E56 / #980942` (soft `#FCE7F0`), cream `#FFF9F2`.
+const CSS: &str = r#":root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#FFF9F2;
+background:#100D0B;
+background-image:radial-gradient(48rem 30rem at 12% -8%,rgba(251,185,36,.16),transparent 60%),
+radial-gradient(52rem 34rem at 92% 110%,rgba(216,22,97,.18),transparent 62%)}
+main{width:100%;max-width:25rem;padding:1.25rem;text-align:center}
+.card{margin:0 auto;padding:2.3rem 2rem 2.1rem;border:1px solid rgba(238,150,11,.4);
+border-radius:1.1rem;background:linear-gradient(180deg,#FFFCF7,#FAF2E5);color:#211C19;
+box-shadow:0 1.6rem 3rem rgba(0,0,0,.55)}
+.brand{margin:0 0 1.05rem;font-size:.78rem;font-weight:700;letter-spacing:.3em;
+text-transform:uppercase;color:#C20E56}
+h1{margin:0 0 .5rem;font-size:1.45rem;line-height:1.25;color:#211C19}
+p{margin:.45rem 0;color:#6B5F55;font-size:.95rem}
+strong{color:#211C19}
+.notice{margin:1rem 0 0;padding:.65rem .8rem;border:1px solid #C20E56;border-radius:.55rem;
+background:#FCE7F0;color:#980942;font-size:.88rem}
+a.button{display:inline-block;margin:1.35rem .25rem 0;padding:.72rem 1.5rem;border-radius:.65rem;
+border:1px solid #EE960B;background:linear-gradient(135deg,#FBB924,#EE960B);color:#211C19;
+font:inherit;font-weight:700;text-decoration:none}
+a.button:visited{color:#211C19}
+a.button:hover{filter:brightness(1.06)}
+form.buttonlike{display:inline-block;margin:1.35rem .25rem 0}
+form.buttonlike button{font:inherit;font-weight:700;border:1px solid #211C19;border-radius:.65rem;
+padding:.72rem 1.5rem;background:#211C19;color:#FFF9F2;cursor:pointer}
+form.buttonlike button:hover{background:#37302B}
+:focus-visible{outline:2px solid #FBB924;outline-offset:2px}
+.card :focus-visible{outline-color:#D81661}
+.lang{margin:1.4rem 0 0;font-size:.85rem}
+.lang a{color:#FFF9F2;text-decoration:underline;text-underline-offset:3px;
+text-decoration-color:rgba(251,185,36,.65)}
+footer{margin-top:1.5rem;font-size:.75rem;color:rgba(255,249,242,.62)}
+@media(max-width:30rem){.card{padding:1.9rem 1.3rem 1.7rem}}"#;
 
 /// Rewrite the `lang` query parameter of `current` (path + query) to the
 /// other language, preserving the path and every other pair verbatim. The
@@ -70,11 +94,15 @@ pub fn document(lang: Lang, title: &str, body: &str, current: &str) -> String {
         Lang::Id => "en",
     };
     let switch_href = escape(&lang_switch_url(current, switch_code));
+    // The wordmark is the product name — language-invariant by definition,
+    // so it stays outside the i18n string table.
     format!(
         "<!DOCTYPE html>\n<html lang=\"{lang_attr}\">\n<head>\n\
          <meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>{title}</title>\n<style>{CSS}</style>\n</head>\n<body>\n<main>\n{body}\n\
+         <meta name=\"theme-color\" content=\"#1A1513\">\n\
+         <title>{title}</title>\n<style>{CSS}</style>\n</head>\n<body>\n<main>\n\
+         <section class=\"card\">\n<p class=\"brand\">AutQ</p>\n{body}\n</section>\n\
          <p class=\"lang\"><a href=\"{switch_href}\">{switch_label}</a></p>\n\
          <footer>{footer}</footer>\n</main>\n</body>\n</html>\n",
         lang_attr = escape(strings.html_lang),
