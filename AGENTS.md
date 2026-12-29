@@ -72,13 +72,15 @@ the agent verifies the rollout itself:
    exact build, run `autq-smoke --base-url <host> --expected-build <sha>`
    directly.
 3. Gate 3 runs **locally, on the owner's machine** (never from CI —
-   see `scripts/smoke/README.md`), credential-free from the warm profile:
+   see `scripts/smoke/README.md`), credential-free from the warm profile,
+   **against staging only**:
    `SMOKE_FIXED_PORT=8989 node scripts/smoke/smoke.mjs --base-url
    https://autq-staging.ahaqqu.com`. It types nothing and aborts cleanly
    if the `~/.cache/autq-smoke-profile` session has died; the only owner
-   step is the one-time attended re-warm (`SMOKE_HEADED=1`). Run it again
-   against production after any promotion that touched the Google leg or
-   the login/session surface.
+   step is the one-time attended re-warm (`SMOKE_HEADED=1`). Production is
+   verified by the Gate 2 prober and `/healthz` `build` (steps 1–2); no
+   localhost callback is registered in production, so Gate 3 never runs
+   against it.
 4. Report outcomes with evidence (exit code, check tallies). A red or
    skipped gate is never "done"; production promotion is never dispatched
    while staging's binding gate is red, and a failed rollout is reported
