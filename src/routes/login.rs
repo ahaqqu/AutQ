@@ -120,14 +120,11 @@ pub async fn login_page(
     // axum maps a bare String return to text/plain; nosniff would then stop
     // browsers from rendering the page at all (found live in the Gate 3
     // browser run). Pages MUST go through html_response.
-    let current = uri
-        .path_and_query()
-        .map(|pq| pq.as_str().to_owned())
-        .unwrap_or_else(|| "/login".to_owned());
+    let current = pages::current_path(&uri);
     super::pages::html_response(super::pages::document(
         lang,
         strings.login_title,
         &body,
-        &current,
+        current,
     ))
 }

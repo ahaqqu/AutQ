@@ -61,6 +61,11 @@ text-decoration-color:rgba(251,185,36,.65)}
 footer{margin-top:1.5rem;font-size:.75rem;color:rgba(255,249,242,.62)}
 @media(max-width:30rem){.card{padding:1.9rem 1.3rem 1.7rem}}"#;
 
+/// The request's own path + query — the base the language toggle rewrites.
+pub fn current_path(uri: &axum::http::Uri) -> &str {
+    uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/")
+}
+
 /// Rewrite the `lang` query parameter of `current` (path + query) to the
 /// other language, preserving the path and every other pair verbatim. The
 /// language toggle therefore never leaves the page the user is on — a

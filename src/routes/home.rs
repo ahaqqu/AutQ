@@ -106,11 +106,8 @@ pub async fn home(
                 code = lang.code(),
                 sign_out = pages::escape(strings.home_sign_out),
             );
-            let current = uri
-                .path_and_query()
-                .map(|pq| pq.as_str().to_owned())
-                .unwrap_or_else(|| "/".to_owned());
-            pages::html_response(pages::document(lang, strings.home_title, &body, &current))
+            let current = pages::current_path(&uri);
+            pages::html_response(pages::document(lang, strings.home_title, &body, current))
         }
         None => Redirect::to(login::login_url(lang, "").as_str()).into_response(),
     }
