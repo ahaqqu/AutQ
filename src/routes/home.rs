@@ -63,6 +63,7 @@ pub async fn home(
     session: Session,
     Query(query): Query<LangQuery>,
     headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
 ) -> Response {
     let accept_language = headers
         .get(axum::http::header::ACCEPT_LANGUAGE)
@@ -84,19 +85,30 @@ pub async fn home(
                 return Redirect::to(login::login_url(lang, "").as_str()).into_response();
             };
             let email = user.email;
+            let current = pages::current_path(&uri);
+            // Account switching (§4.2): start the Google round-trip with the
+            // account chooser and land back on this very page (path + query,
+            // so an explicit `?lang=` survives the switch). The AutQ session
+            // is only replaced after Google succeeds (callback session
+            // rotation); a cancelled chooser leaves this session untouched.
+            let switch_url = login::google_start_url(lang, current, true);
             let body = format!(
                 "<h1>{title}</h1>\n<p>{intro}</p>\n\
                  <p>{as_label} <strong>{email}</strong></p>\n\
+                 <a class=\"button\" href=\"{switch_url}\">{switch_account}</a>\n\
                  <form class=\"buttonlike\" method=\"post\" action=\"/logout?lang={code}\">\
                  <button type=\"submit\">{sign_out}</button></form>",
                 title = pages::escape(strings.home_title),
                 intro = pages::escape(strings.home_intro),
                 as_label = pages::escape(strings.home_signed_in_as),
                 email = pages::escape(&email),
+                // Attribute context: `&` separators must be entity-escaped.
+                switch_url = pages::escape(&switch_url),
+                switch_account = pages::escape(strings.home_switch_account),
                 code = lang.code(),
                 sign_out = pages::escape(strings.home_sign_out),
             );
-            pages::html_response(pages::document(lang, strings.home_title, &body))
+            pages::html_response(pages::document(lang, strings.home_title, &body, current))
         }
         None => Redirect::to(login::login_url(lang, "").as_str()).into_response(),
     }

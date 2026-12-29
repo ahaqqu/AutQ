@@ -15,6 +15,7 @@ pub const STRINGS: Strings = Strings {
     home_title: "Sudah masuk",
     home_intro: "Sesi AutQ ini mengaktifkan single sign-on untuk aplikasi ahaqqu.com.",
     home_signed_in_as: "Masuk sebagai",
+    home_switch_account: "Ganti akun Google",
     home_sign_out: "Keluar",
     switch_language: "English",
     footer_note: "AutQ — identitas untuk keluarga ahaqqu.com",

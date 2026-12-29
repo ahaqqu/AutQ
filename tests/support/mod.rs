@@ -138,21 +138,48 @@ pub async fn register_client(state: &AppState, client_id: &str, redirect_uri: &s
 /// returns the cookie jar of the authenticated session.
 pub async fn login_via_google(
     app: &Router,
-    _mock: &mock_google::MockGoogle,
+    mock: &mock_google::MockGoogle,
     continue_to: &str,
 ) -> Vec<(String, String)> {
+    let (_, jar) = google_roundtrip(
+        app,
+        mock,
+        &format!("/login/google?lang=en&continue={continue_to}"),
+        Vec::new(),
+        None,
+    )
+    .await;
+    jar
+}
+
+/// One full Google round-trip starting at an explicit `/login/google?…`
+/// `start_uri` (so callers can carry `prompt=select_account` and an
+/// existing session `jar`): AutQ start → mock upstream → AutQ callback.
+/// `state_override` rewrites the `state` the upstream returns (tamper
+/// tests). Returns the AutQ callback response (whose Location is the
+/// post-login landing) and the updated jar.
+pub async fn google_roundtrip(
+    app: &Router,
+    mock: &mock_google::MockGoogle,
+    start_uri: &str,
+    jar: Vec<(String, String)>,
+    state_override: Option<String>,
+) -> (
+    axum::http::Response<axum::body::Body>,
+    Vec<(String, String)>,
+) {
     let browser = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let mut jar: Vec<(String, String)> = Vec::new();
+    let mut jar = jar;
 
     // 1. Start the OAuth round-trip at AutQ.
     let start = app
         .clone()
         .oneshot(
             axum::http::Request::builder()
-                .uri(format!("/login/google?lang=en&continue={continue_to}"))
+                .uri(start_uri)
                 .header(header::COOKIE, cookie_header(&jar))
                 .body(axum::body::Body::empty())
                 .unwrap(),
@@ -168,8 +195,24 @@ pub async fn login_via_google(
         .to_str()
         .unwrap()
         .to_owned();
+    assert!(
+        authorize_url.starts_with(&mock.base_url),
+        "authorize URL must point at the upstream: {authorize_url}"
+    );
+    // The upstream request is a textbook code flow whatever the caller
+    // appended to the start URI.
+    assert!(authorize_url.contains("response_type=code"));
+    assert!(
+        authorize_url.contains("client_id=mock-google-client-id"),
+        "{authorize_url}"
+    );
+    assert!(authorize_url.contains("code_challenge_method=S256"));
+    assert!(authorize_url.contains("scope=openid"));
+    assert!(authorize_url.contains("nonce="), "{authorize_url}");
 
     // 2. The mock upstream "authenticates" and bounces back with code + state.
+    //    No-redirect client: the bounce points at the fake public origin and
+    //    the "browser" (this test) follows it manually, as a real one would.
     let bounced = browser.get(&authorize_url).send().await.unwrap();
     assert_eq!(bounced.status(), axum::http::StatusCode::SEE_OTHER);
     let callback_uri = bounced
@@ -179,9 +222,25 @@ pub async fn login_via_google(
         .to_str()
         .unwrap()
         .to_owned();
+    // The upstream bounces to the absolute registered redirect_uri; reduce it
+    // to path + query for the in-process request (same-origin in production).
     let callback_path = match callback_uri.find("/login/") {
         Some(idx) => callback_uri[idx..].to_owned(),
         None => callback_uri,
+    };
+    assert!(
+        callback_path.starts_with("/login/google/callback"),
+        "{callback_path}"
+    );
+    let callback_path = match state_override {
+        // Swap the returned state for a tampered one.
+        Some(tampered) => match query_param(&callback_path, "state") {
+            Some(returned) => {
+                callback_path.replace(&format!("state={returned}"), &format!("state={tampered}"))
+            }
+            None => callback_path,
+        },
+        None => callback_path,
     };
 
     // 3. Callback at AutQ with the browser's session cookie.
@@ -198,7 +257,7 @@ pub async fn login_via_google(
         .unwrap();
     assert_eq!(callback.status(), axum::http::StatusCode::SEE_OTHER);
     capture_cookies(&callback, &mut jar);
-    jar
+    (callback, jar)
 }
 
 pub fn test_router(state: Arc<AppState>) -> Router {

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
-use openidconnect::core::CoreAuthenticationFlow;
+use openidconnect::core::{CoreAuthPrompt, CoreAuthenticationFlow};
 use openidconnect::{CsrfToken, Nonce, PkceCodeChallenge};
 use serde::Deserialize;
 use tower_sessions::Session;
@@ -32,6 +32,12 @@ pub struct StartQuery {
     pub lang: Option<String>,
     #[serde(rename = "continue")]
     pub continue_to: Option<String>,
+    /// Upstream prompt hint (§4.2): only `select_account` is whitelisted —
+    /// the account chooser that makes Google account switching possible.
+    /// Any other value is ignored (this is a UX hint, not a security
+    /// boundary); `/authorize` is the endpoint that rejects non-whitelisted
+    /// prompts with `invalid_request`.
+    pub prompt: Option<String>,
 }
 
 /// `GET /login/google` — stash PKCE/nonce/state in the session, redirect to
@@ -88,11 +94,20 @@ pub async fn start(
         return login::login_redirect(lang, "&notice=upstream").into_response();
     }
 
-    let (authorize_url, _, _) = client
+    let request = client
         .authorize_url(CoreAuthenticationFlow::AuthorizationCode, || csrf, || nonce)
         .add_scopes(google::scopes())
-        .set_pkce_challenge(challenge)
-        .url();
+        .set_pkce_challenge(challenge);
+    // `prompt=select_account` (§4.2): ask Google for its account chooser so an
+    // already signed-in browser can pick a different upstream identity. The
+    // state/nonce/PKCE round-trip is unchanged — the prompt only shapes the
+    // upstream UI.
+    let request = if login::is_select_account(query.prompt.as_deref()) {
+        request.add_prompt(CoreAuthPrompt::SelectAccount)
+    } else {
+        request
+    };
+    let (authorize_url, _, _) = request.url();
 
     Redirect::to(authorize_url.as_str()).into_response()
 }

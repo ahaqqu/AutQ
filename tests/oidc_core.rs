@@ -980,6 +980,219 @@ async fn unauthenticated_authorize_reenters_after_login() {
     mock.shutdown().await;
 }
 
+/// `prompt=select_account` (§4.3 account switching) with an existing session:
+/// the session is bypassed — not deleted — the browser is sent through the
+/// Google chooser as identity B, and the post-callback re-entry (with `prompt`
+/// stripped from the stored continue target) completes with a code for B.
+/// The stripped target is what prevents a redirect loop.
+#[tokio::test]
+async fn select_account_bypasses_session_then_completes_without_loop() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start_switching().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+    let challenge = challenge_for(RP_VERIFIER);
+
+    // Sign in as identity A.
+    let jar_a = login_via_google(&app, &mock, "/").await;
+    let nonce = "test-nonce-value-000000001";
+
+    // Authorize with prompt=select_account while holding session A: bounce to
+    // /login (never straight to the RP), carrying prompt for the login leg.
+    let authorize = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "{}&prompt=select_account",
+                    authorize_url(&challenge, "rp-state-1234567890", nonce, RP_REDIRECT)
+                ))
+                .header(header::COOKIE, cookie_header(&jar_a))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(authorize.status(), StatusCode::SEE_OTHER);
+    let login_loc = authorize
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        login_loc.starts_with("/login?continue=%2Fauthorize%3F"),
+        "session bypass → login: {login_loc}"
+    );
+    assert!(
+        login_loc.contains("prompt=select_account"),
+        "login leg must reach the chooser: {login_loc}"
+    );
+    // The stored continue target has prompt stripped — the loop guard.
+    let encoded_continue = query_param(&login_loc, "continue").unwrap();
+    let continue_target = percent_decode(&encoded_continue);
+    assert!(continue_target.starts_with("/authorize?"));
+    assert!(
+        !continue_target.contains("prompt"),
+        "prompt must be stripped from the continue target: {continue_target}"
+    );
+
+    // The old session is NOT destroyed before Google succeeds.
+    let home = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::COOKIE, cookie_header(&jar_a))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(home.status(), StatusCode::OK);
+    let home_body = body_string(home.into_body()).await;
+    assert!(home_body.contains("parent@example.com"), "{home_body}");
+
+    // The login page hands the chooser prompt to the Google leg.
+    let login_page = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&login_loc)
+                .header(header::COOKIE, cookie_header(&jar_a))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_page.status(), StatusCode::OK);
+    let login_body = body_string(login_page.into_body()).await;
+    assert!(
+        login_body.contains("prompt=select_account"),
+        "login start link carries the prompt: {login_body}"
+    );
+
+    // Google round-trip (second mock hit → identity B), then re-enter
+    // /authorize at the stripped target with the NEW session: it must issue
+    // the code for B — not bounce back to /login again (no loop).
+    let start_uri =
+        format!("/login/google?lang=en&continue={encoded_continue}&prompt=select_account");
+    let (callback, jar_b) = support::google_roundtrip(&app, &mock, &start_uri, jar_a, None).await;
+    assert_eq!(
+        callback
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        continue_target
+    );
+    let reentry = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&continue_target)
+                .header(header::COOKIE, cookie_header(&jar_b))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reentry.status(), StatusCode::SEE_OTHER);
+    let redirect = reentry
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        redirect.starts_with(RP_REDIRECT),
+        "re-entry completes with a code (no redirect loop): {redirect}"
+    );
+    assert!(!redirect.contains("error="), "{redirect}");
+    let code = query_param(&redirect, "code").expect("code in redirect");
+
+    // The code speaks for identity B, not A: the AutQ ID token's email is B's
+    // and its canonical sub maps to B's upstream Google subject.
+    let (status, json) = exchange_code(&app, &code, RP_VERIFIER).await;
+    assert_eq!(status, StatusCode::OK, "token exchange: {json}");
+    let id_token = json["id_token"].as_str().expect("id_token present");
+    let claims = unsafe_decode_unverified(id_token);
+    assert_eq!(claims["email"], "child@example.com", "identity B: {claims}");
+    let (sub_b,): (String,) = sqlx::query_as("SELECT sub FROM users WHERE google_subject = ?")
+        .bind(&mock.subject_alt)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(claims["sub"], sub_b, "canonical sub must belong to B");
+
+    mock.shutdown().await;
+}
+
+/// Any prompt value other than `select_account` is a protocol violation:
+/// rejected with the OAuth `invalid_request` error response at the validated
+/// redirect URI (never a 400 oracle, never honored).
+#[tokio::test]
+async fn unsupported_prompt_value_redirects_invalid_request() {
+    support::tracing_init();
+    let mock = support::mock_google::MockGoogle::start().await;
+    let state = test_state_with_google(mock.base_url.clone()).await;
+    let app = support::test_router(state.clone());
+    register_client(&state, RP_CLIENT, RP_REDIRECT).await;
+    let jar = login_via_google(&app, &mock, "/").await;
+    let challenge = challenge_for(RP_VERIFIER);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "{}&prompt=login",
+                    authorize_url(
+                        &challenge,
+                        "rp-state-1234567890",
+                        "test-nonce-value-000000001",
+                        RP_REDIRECT
+                    )
+                ))
+                .header(header::COOKIE, cookie_header(&jar))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let redirect = response
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(redirect.starts_with(RP_REDIRECT), "{redirect}");
+    assert_eq!(
+        query_param(&redirect, "error"),
+        Some("invalid_request".to_owned())
+    );
+    assert!(query_param(&redirect, "code").is_none(), "no code on error");
+
+    mock.shutdown().await;
+}
+
+/// Decode an ID token payload WITHOUT signature verification — test-only
+/// claim inspection (signature validity is covered by the JWKS tests).
+fn unsafe_decode_unverified(token: &str) -> serde_json::Value {
+    use base64::Engine;
+    let payload = token.split('.').nth(1).expect("JWT payload segment");
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .expect("payload is base64url");
+    serde_json::from_slice(&bytes).expect("payload is JSON")
+}
+
 fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
