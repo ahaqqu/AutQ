@@ -61,7 +61,7 @@ jobs:
     needs: build
     timeout-minutes: 5
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: autq-binaries
       - name: Gate 2 precondition — staging prober must be green
@@ -82,7 +82,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     timeout-minutes: 10
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: autq-binaries
       - name: Set up the production deploy identity
@@ -121,7 +121,7 @@ jobs:
     needs: deploy-prod
     timeout-minutes: 5
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: autq-binaries
       - name: Post-deploy prober against production
