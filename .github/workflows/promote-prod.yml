@@ -31,7 +31,7 @@ jobs:
     container: rust:1-bookworm
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build release binaries
         # Stamp the build identity (§8 gate binding, audit 2026-11-15 #6):
         # both gates below pass --expected-build "$GITHUB_SHA", so a green
